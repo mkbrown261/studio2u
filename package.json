@@ -7,7 +7,7 @@
     "dev:sandbox": "wrangler pages dev dist --d1=DB --r2=R2 --ip 0.0.0.0 --port 3000",
     "build": "npm run context:compile && npm run build:label-world && vite build",
     "preview": "wrangler pages dev",
-    "deploy": "npm run build && wrangler pages deploy dist --project-name studio2u",
+    "deploy": "npm run build && wrangler pages deploy dist --project-name studio2u --branch main",
     "cf-typegen": "wrangler types --env-interface CloudflareBindings",
     "clean-port": "fuser -k 3000/tcp 2>/dev/null || true",
     "db:migrate:local": "wrangler d1 migrations apply studio2u-production --local",
