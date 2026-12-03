@@ -13,9 +13,9 @@
 //     "Add Writer" pop-up: ( ) Pick a writer [dropdown]  OR  ( ) Enter a new writer name: LAST NAME, FIRST NAME
 //       ROLE*, IP NAME #, AFFILIATION*, WRITER SHARE*    [Save & Add Another Writer] [Next]
 //       "For works without publishers, total writer share(s) must equal 200%."
-//   Steps 4 and 5: not in the screenshots yet. The agent reads the screen, types only values
-//   Studio2U already has, asks the owner for anything else, and never presses Submit itself
-//   without an approved SUBMIT checkpoint.
+//   That is the whole data-entry workflow (confirmed by the owner 2026-12-03). The remaining
+//   step counter screens are review + submit: the agent checks the summary matches what it
+//   typed and never presses Submit without an approved SUBMIT checkpoint.
 // BMI's 200% basis: writer shares total 100% and publisher shares total 100%. When no writer
 // has a publisher, BMI's form wants the writer shares to total 200% (each split doubled).
 import { ServiceError, memberRole } from './service'
@@ -100,9 +100,9 @@ export function bmiForm(w: BmiInput) {
     }
   }
 
-  // ---- Steps 4 and 5 (not in the screenshots yet)
-  const S4 = 'Steps 4-5 · Read the screen'
-  add(S4, 'Fill only what Studio2U knows', null, 'FILL', 'Read each field. Type only the values below if BMI asks for them; for anything else ask the owner (ask_checkpoint kind OTHER) instead of guessing. Never tick terms or attestations for the owner.')
+  // ---- Steps 4 and 5: review + submit (no new data entry, confirmed by the owner)
+  const S4 = 'Steps 4-5 · Review and Submit'
+  add(S4, 'Review screen', null, 'FILL', 'Check the summary shows exactly what you typed (title, duration, work content, language, both Other Works answers, every writer, role, affiliation and share). If anything differs, go Back and fix it. If BMI unexpectedly asks for something new, ask the owner instead of guessing. Never tick terms or attestations for the owner.')
   if (w.released || w.isrc || i.isrc) {
     if (w.artistCredit) add(S4, 'If asked · Performing / recording artist', w.artistCredit, 'FILL')
     const isrc = i.isrc ?? w.isrc ?? null; if (isrc) add(S4, 'If asked · ISRC', isrc, 'FILL', 'No dashes.')

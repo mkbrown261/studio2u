@@ -20,6 +20,12 @@ export async function ownerCommand(db: any, label: string, actor: number, text: 
   if (/^\s*(stop|stop (it|everything|all|now)|pause (everything|all))\b/i.test(t)) { const r = await tryDo('stop', () => stopAll(db, label, actor)); return { reply: r?.say ?? say.join(' '), did } }
   if (/^\s*(resume|unpause|start (back|again)|keep going)\b/i.test(t)) { const r = await tryDo('resume', () => resumeAll(db, label, actor)); return { reply: r?.say ?? say.join(' '), did } }
 
+  // Carla's team scorecard
+  if (/\b(team (performance|scorecard|report|audit|check)|how('?s| is| are) (my|the) (team|employees|agents)( doing)?|performance (audit|check|report)|audit (my|the) (team|employees|agents))\b/i.test(t)) {
+    const { getTeamPerformance, scorecardText } = await import('./performance')
+    const p = await tryDo('performance', () => getTeamPerformance(db, label, actor))
+    return { reply: p ? scorecardText(p) : say.join(' '), did }
+  }
   // Merch store
   const merchy = /\b(sell|selling|merch|shop|store|shirts?|tees?|hoodies?)\b/i.test(t)
   if (FW.test(t) && (merchy || /\b(use|switch|go with|set up|setup|connect)\b/i.test(t))) {

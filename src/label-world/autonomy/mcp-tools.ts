@@ -101,8 +101,14 @@ export function registerActionTools(server: any, db: any, caller: Caller, author
       db.prepare("INSERT INTO lw_employee_messages(id,label_id,user_id,agent_id,release_id,role,content,status,reply_to,provider,model) VALUES (?,?,?,?,?,'assistant',?,'COMPLETED',?,?,?)").bind(replyId, a.labelId, caller.userId, msg.agent_id, msg.release_id, a.reply, msg.id, 'mcp', String(agent).slice(0, 100)),
       db.prepare("UPDATE lw_employee_messages SET status='COMPLETED' WHERE id=? AND status!='COMPLETED'").bind(msg.id)
     ])
-    return { replyId, employeeId: msg.agent_id }
+    const { closeInboxIfEmpty } = await import('./performance')
+    const closed = await closeInboxIfEmpty(db, a.labelId, msg.agent_id).catch(() => 0)
+    return { replyId, employeeId: msg.agent_id, ...(closed ? { inboxJobClosed: true } : {}) }
   })
+  tool('team_performance', 'tasks:read', 'Carla\'s scorecard for every employee (Carla, Eric, Executive, Builder, Ben): open, stale and duplicate jobs, done/failed in 30 days, time to finish, unanswered messages, cases waiting on the owner, and what to fix. Check it at the start of a shift and fix the worst first.', z.object({ labelId: id }).strict(), async a => {
+    if (!caller.labelIds.includes(a.labelId)) throw new ServiceError('Label not authorized for this connection.', 403)
+    const { getTeamPerformance } = await import('./performance'); return getTeamPerformance(db, a.labelId, caller.userId)
+  }, { readOnly: true })
 
   // ---- playbooks = label skills; cases = Money Found work ----
   const scoped = (l: string) => { if (!caller.labelIds.includes(l)) throw new ServiceError('Label not authorized for this connection.', 403) }

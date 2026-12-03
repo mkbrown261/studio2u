@@ -18,7 +18,7 @@ export const RUN_PROMPT = `Studio2U unattended shift. I am not watching, so neve
 2. studio2u_guide {topic:"queue"}, then repeat studio2u_run {tool:"claim_next_task", args:{canControlScreen:true if you can use my browser}} until task is null or you finished 8 tasks. Follow each task's instructions exactly.
 3. Read social media with Agent Reach first (context.reach); use my screen only where it says SCREEN.
 4. Before any Submit/Post/Sell/Send/Spend/Delete: ask_checkpoint, then complete_task WAITING_FOR_APPROVAL with that checkpointId and move on. If you need an answer from me: complete_task WAITING_FOR_INPUT with questions.
-5. Answer my waiting messages (guide inbox).
+5. Answer my waiting messages (ANSWER_INBOX jobs come first; team_performance shows what is behind).
 6. Never handle passwords, card or bank details. End with 3 lines: done, waiting on me, problems.`
 
 const hoursSince = (t: string | null) => t ? (Date.now() - Date.parse(String(t).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(t)) ? '' : 'Z'))) / 3600000 : null

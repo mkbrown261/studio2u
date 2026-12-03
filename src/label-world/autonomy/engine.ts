@@ -14,7 +14,7 @@ import { buildPacket, derivedStatus, targets, type Target, type ReleaseRow, type
 import type { Intake } from './intake'
 import { decryptKey } from '../providers/vault'
 
-export const taskKinds = ['COLLECT_INTAKE', 'PREPARE_SUBMISSION', 'FILL_PROVIDER_FORM', 'VERIFY_SUBMISSION', 'REGISTRATION_FOLLOW_UP', 'CASE_STEP', 'REGISTER_WORK', 'SX_RECORDING', 'KNOW_ARTIST', 'PARTNER_POST', 'PARTNER_SETUP', 'CREATIVE_TOOL', 'BRAND_KICKOFF', 'SETUP_SHOP', 'MAKE_IMAGE', 'SETUP_REACH'] as const
+export const taskKinds = ['COLLECT_INTAKE', 'PREPARE_SUBMISSION', 'FILL_PROVIDER_FORM', 'VERIFY_SUBMISSION', 'REGISTRATION_FOLLOW_UP', 'CASE_STEP', 'REGISTER_WORK', 'SX_RECORDING', 'KNOW_ARTIST', 'PARTNER_POST', 'PARTNER_SETUP', 'CREATIVE_TOOL', 'BRAND_KICKOFF', 'SETUP_SHOP', 'MAKE_IMAGE', 'SETUP_REACH', 'ANSWER_INBOX'] as const
 export type TaskKind = typeof taskKinds[number]
 /** Kinds that only ever need one open job per label. */
 export const SINGLE_OPEN: string[] = ['KNOW_ARTIST', 'BRAND_KICKOFF', 'SETUP_SHOP', 'SETUP_REACH']
@@ -153,6 +153,15 @@ export async function recoverLeases(db: any) {
   return { requeued: requeued.meta.changes, failed: failed.meta.changes }
 }
 
+// Best-first: work the owner already approved/answered, then replies to the owner's messages,
+// then the owner's own work (registrations, filings, cases, posts, images), then research and
+// follow-ups, then one-time setup. Oldest first within each band.
+export const KIND_PRIORITY: Record<string, number> = {
+  ANSWER_INBOX: 1,
+  COLLECT_INTAKE: 2, CASE_STEP: 2, REGISTER_WORK: 2, SX_RECORDING: 2, FILL_PROVIDER_FORM: 2, VERIFY_SUBMISSION: 2, PARTNER_POST: 2, MAKE_IMAGE: 2, CREATIVE_TOOL: 2,
+  SETUP_REACH: 4, SETUP_SHOP: 4
+}
+const CLAIM_ORDER = `CASE WHEN json_extract(input_json,'$.checkpointId') IS NOT NULL THEN 0 ${Object.entries(KIND_PRIORITY).map(([k, v]) => `WHEN kind='${k}' THEN ${v}`).join(' ')} ELSE 3 END`
 /** Atomically claim the next eligible task for an agent. */
 export async function claimTask(db: any, o: { labels: string[]; agent: string; screen: boolean; kinds?: string[] }) {
   const t = now(), caps = o.screen ? ['ANY', 'SCREEN_CONTROL'] : ['ANY']
@@ -161,7 +170,7 @@ export async function claimTask(db: any, o: { labels: string[]; agent: string; s
   // that expires mid-form would re-queue the job and a second agent could start the same form.
   return db.prepare(`UPDATE lw_tasks SET status='RUNNING',claimed_by=?,lease_until=CASE WHEN capability='SCREEN_CONTROL' THEN ? ELSE ? END,attempts=attempts+1,updated_at=CURRENT_TIMESTAMP
     WHERE id=(SELECT id FROM lw_tasks WHERE status='QUEUED' AND label_id IN (SELECT value FROM json_each(?)) AND label_id NOT IN (SELECT label_id FROM lw_agent_control WHERE paused=1) AND capability IN (SELECT value FROM json_each(?))
-      AND kind IN (SELECT value FROM json_each(?)) AND (run_after IS NULL OR run_after<=?) ORDER BY created_at,id LIMIT 1) AND status='QUEUED'
+      AND kind IN (SELECT value FROM json_each(?)) AND (run_after IS NULL OR run_after<=?) ORDER BY ${CLAIM_ORDER}, created_at, id LIMIT 1) AND status='QUEUED'
     RETURNING id,label_id,release_id,kind,capability,title,input_json,attempts,lease_until`)
     .bind(o.agent.slice(0, 100), later(SCREEN_LEASE_MINUTES * 60000), later(LEASE_MINUTES * 60000), JSON.stringify(o.labels), JSON.stringify(caps), JSON.stringify(kinds), t).first()
 }
@@ -207,7 +216,9 @@ export async function runEngine(env: any, opts: { fetcher?: typeof fetch; maxRel
      WHERE t.status NOT IN ('NOT_APPLICABLE') AND (t.next_review_at IS NULL OR t.next_review_at<=?)
        AND (? IS NULL OR t.label_id IN (SELECT value FROM json_each(?))) LIMIT 200`).bind(started, opts.labelIds ? 1 : null, JSON.stringify(opts.labelIds ?? [])).all()).results
   for (const t of due as any[]) {
-    const queued = await enqueue(db, { label: t.label_id, release: t.release_id, kind: 'REGISTRATION_FOLLOW_UP', role: t.organization === 'PRO' ? 'publishing_administrator' : 'royalty_admin', title: `${t.organization} follow-up: ${t.title}`, input: { registrationTaskId: t.id, organization: t.organization }, dedupe: `reg:${t.id}:${started.slice(0, 7)}` })
+    // One open follow-up per registration: the monthly dedupe key alone let a new copy pile up every month.
+    const already = await db.prepare(`SELECT 1 FROM lw_tasks WHERE label_id=? AND kind='REGISTRATION_FOLLOW_UP' AND status IN ('QUEUED','RUNNING') AND json_extract(input_json,'$.registrationTaskId')=?`).bind(t.label_id, t.id).first()
+    const queued = already ? false : await enqueue(db, { label: t.label_id, release: t.release_id, kind: 'REGISTRATION_FOLLOW_UP', role: t.organization === 'PRO' ? 'publishing_administrator' : 'royalty_admin', title: `${t.organization} follow-up: ${t.title}`, input: { registrationTaskId: t.id, organization: t.organization }, dedupe: `reg:${t.id}:${started.slice(0, 7)}` })
     await db.prepare('UPDATE lw_registration_tasks SET next_review_at=? WHERE id=? AND (next_review_at IS NULL OR next_review_at<=?)').bind(later(14 * 86400000), t.id, started).run()
     if (queued) { summary.followUps = Number(summary.followUps) + 1; labelsWithWork.add(t.label_id) }
   }
@@ -244,6 +255,10 @@ export async function runEngine(env: any, opts: { fetcher?: typeof fetch; maxRel
   }
   // Close jobs nobody will come back to (30+ days, or parked on a No/expired question).
   { const { sweepStale } = await import('./quickfill'); const sw = await sweepStale(db, opts.labelIds).catch(() => ({ expired: 0, orphaned: 0 })); summary.expired = sw.expired + sw.orphaned }
+  // Carla optimizes the team: closes duplicate and already-done jobs, turns unanswered owner
+  // messages into reply jobs, reminds the owner about cases waiting on them, daily scorecard note.
+  { const { optimizeTeam } = await import('./performance'); const o = await optimizeTeam(db, opts.labelIds, new Date(started)).catch(() => null)
+    if (o) { summary.optimizedDuplicates = o.duplicatesClosed; summary.optimizedDone = o.doneClosed; summary.inboxJobs = o.inboxQueued; summary.caseNudges = o.caseNudges; summary.scorecards = o.notes } }
   // Agent Reach (free, read-only social reading) is the first route: install once, re-check weekly or when down.
   summary.reachChecks = 0
   { const { queueReachSetup } = await import('./reach')
