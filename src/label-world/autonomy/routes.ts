@@ -169,6 +169,7 @@ export function installAutonomyRoutes(app: any) {
   app.get('/api/label-world/alerts', wrap(async c => { const a = await import('./alerts'); return c.json(await a.getAlerts(c.env.DB, U(c), c.env)) }))
   app.post('/api/label-world/alerts', wrap(async c => { const a = await import('./alerts'); return c.json(await a.setAlerts(c.env.DB, U(c), await body(c), c.env)) }))
   app.post('/api/label-world/alerts/test', wrap(async c => { const a = await import('./alerts'); return c.json(await a.testAlert(c.env, U(c))) }))
+  app.post(base + '/team/schedule', wrap(async c => { const t = await import('./team'); const { requireEditor } = await import('./service'); await requireEditor(c.env.DB, L(c), U(c)); const b = await body(c); return c.json(await t.recordSchedule(c.env.DB, L(c), U(c), { status: b?.on === false ? 'REMOVED' : 'CONSENTED', client: null })) }))
   app.get(base + '/team/performance', wrap(async c => { const p = await import('./performance'); return c.json(await p.getTeamPerformance(c.env.DB, L(c), U(c))) }))
   app.get(base + '/team', wrap(async c => { const t = await import('./team'); return c.json(await t.teamSetup(c.env.DB, L(c), U(c), new URL(c.req.url).origin)) }))
   app.get(base + '/reach', wrap(async c => { const r = await import('./reach'); return c.json(await r.reachOverview(c.env.DB, L(c), U(c))) }))

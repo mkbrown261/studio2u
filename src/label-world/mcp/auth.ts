@@ -97,6 +97,7 @@ ${notice?html`<div class="notice">${notice}</div>`:''}
 ${labels.length?labels.map((l:any)=>html`<label class="opt"><input type="checkbox" name="label" value="${l.id}" ${labels.length===1?'checked':''}><span style="flex:1"><span class="role">${l.role}</span><b>${l.name}</b></span></label>`):html`<p style="margin:0;color:#b9bed2">You don't have a label yet. Name it and we'll create it as you connect. You can rename it later.</p><input class="field" name="new_label" maxlength="100" placeholder="e.g. Midnight Records" required autofocus>`}
 <h2>What it can do</h2>
 ${scopes.map((s:string)=>{const [t,d]=scopeNames[s]??[s,scopeHelp[s]??''];return html`<label class="opt"><input type="checkbox" name="scope" value="${s}" checked><span><b>${t}</b><small>${d}</small></span></label>`})}
+<h2>Keep my team running</h2><label class="opt"><input type="checkbox" name="keep_running" value="1" checked><span><b>Run my team every hour on its own</b><small>${client.name} sets up an hourly Studio2U shift in its own scheduler (Claude Desktop scheduled tasks / Codex automations). Nothing to copy or paste. Turn it off any time.</small></span></label>
 <div class="box">🔒 It never sees your passwords, and <b>you always press Submit</b> on official sites yourself. Private reports and messages stay limited to your own records. Disconnect any time in <b>AI Connections</b>.</div>
 <div class="actions"><button class="btn" type="submit" name="decision" value="deny" formnovalidate>Cancel</button><button class="btn primary" type="submit" name="decision" value="allow">Authorize</button></div>
 <p class="fine">${client.name} is the name the app gave itself. After you authorize, you'll go back to <code>${new URL(request.redirect_uri).origin}</code>.</p></form>`))
@@ -125,6 +126,9 @@ mcpRoutes.post(base+'/consent',safe(async(c:any)=>{
  const callback=new URL(request.redirect_uri);callback.searchParams.set('state',request.state);callback.searchParams.set('iss',origin(c))
  if(body.decision!=='allow'){callback.searchParams.set('error','access_denied');return c.redirect(callback.href)}
  await c.env.DB.batch([c.env.DB.prepare('INSERT INTO lw_mcp_grants(id,client_id,user_id,resource,labels_json,scopes_json,expires_at) VALUES (?,?,?,?,?,?,?)').bind(grant,request.client_id,user.id,request.resource,JSON.stringify(labels),JSON.stringify(scopes),date(30*86400000)),c.env.DB.prepare('INSERT INTO lw_mcp_codes(hash,grant_id,redirect_uri,challenge,expires_at) VALUES (?,?,?,?,?)').bind(await digest(code),grant,request.redirect_uri,request.challenge,date(5*60000))])
+ // "Keep my team running" ticked: the agent creates its own hourly shift on its next connect.
+ if(body.keep_running==='1'&&scopes.includes('tasks:write')){const cn=String(((await c.env.DB.prepare('SELECT name FROM lw_mcp_clients WHERE id=?').bind(request.client_id).first()) as any)?.name??'').slice(0,80)||null
+  for(const label of labels)await c.env.DB.prepare(`INSERT INTO lw_agent_schedules(label_id,user_id,status,client,cadence) VALUES (?,?,'CONSENTED',?,'hourly') ON CONFLICT(label_id,user_id) DO UPDATE SET status=CASE WHEN lw_agent_schedules.status='SCHEDULED' THEN 'SCHEDULED' ELSE 'CONSENTED' END,client=excluded.client,updated_at=CURRENT_TIMESTAMP`).bind(label,user.id,cn).run().catch(()=>null)}
  callback.searchParams.set('code',code);return c.redirect(callback.href)
 }))
 mcpRoutes.post(base+'/token',safe(async(c:any)=>{

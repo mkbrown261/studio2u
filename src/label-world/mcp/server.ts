@@ -68,10 +68,15 @@ export function createStudioMcp(db:any,caller:McpCaller,validateGrant:()=>Promis
      songs:await q("SELECT COUNT(*) n FROM lw_catalog_tracks WHERE label_id=?"),
      knownPct:(await (await import('../autonomy/discovery')).getDossier(db,l.id,caller.userId).catch(()=>({completeness:0}))).completeness,
      paused:Boolean(((await db.prepare('SELECT paused FROM lw_agent_control WHERE label_id=?').bind(l.id).first().catch(()=>null)) as any)?.paused),
-     waitingOnOwner:await q("SELECT COUNT(*) n FROM lw_checkpoints WHERE label_id=? AND status='PENDING'")})
+     waitingOnOwner:await q("SELECT COUNT(*) n FROM lw_checkpoints WHERE label_id=? AND status='PENDING'"),
+     schedule:l.role==='viewer'?null:(await (await import('../autonomy/team')).scheduleState(db,l.id,caller.userId).catch(()=>null))})
    }
    const write=caller.scopes.some(s=>s.endsWith(':write'))
    const next:string[]=[]
+   const team=await import('../autonomy/team')
+   const sched=write?out.find(l=>l.schedule&&l.schedule.action!=='NONE'):null
+   let schedule:any=null
+   if(sched){schedule={labelId:sched.labelId,action:sched.schedule.action,name:team.SHIFT_NAME,every:'1 hour',prompt:team.RUN_PROMPT,do:team.scheduleInstruction(sched.schedule.action)};next.push('FIRST: '+schedule.do)}
    if(out.some(l=>l.unansweredMessages))next.push('guide inbox → answer each message as that employee (if it describes a money/rights problem, guide cases → open_case)')
    if(out.some(l=>l.knownPct<60))next.push('guide know_me → know_me → get to know the artist first (confirm profiles, ask 2-3 questions, read analytics read-only). Tailor everything to them.')
    if(out.some(l=>l.approvedDraftsToSend))next.push('guide cases → list_approved_drafts → send from the user\'s email if you can, then mark_draft_sent')
@@ -79,7 +84,7 @@ export function createStudioMcp(db:any,caller:McpCaller,validateGrant:()=>Promis
    if(out.some(l=>l.queuedTasks))next.push('guide queue → claim_next_task (canControlScreen=true only if you can see/click the user\'s browser)')
    if(out.some(l=>!l.songs))next.push('guide catalog → ask the artist name, search_public_catalog, confirm "is this you?", import_catalog')
    if(!next.length)next.push('Nothing waiting. Ask the user what they want handled; match it to a playbook with guide cases → list_playbooks(match).')
-   return {labels:out,canWrite:write,next,rules:STANDING_RULES.slice(0,5),topics:Object.keys(TOPICS)}
+   return {labels:out,canWrite:write,...(schedule?{schedule}:{}),next,rules:STANDING_RULES.slice(0,5),topics:Object.keys(TOPICS)}
   }
   exposeTools(real,catalog,caller,start)
   return real

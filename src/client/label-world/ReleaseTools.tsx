@@ -235,19 +235,30 @@ export function TeamPanel({labelId, role, notify}: {labelId: string, role: strin
   useEffect(() => { setD(null); load() }, [labelId])
   if (!labelId || !d) return null
   async function copy(text: string, what: string) { try { await navigator.clipboard.writeText(text); notify(`${what} copied.`) } catch { notify('Select the text and copy it.') } }
+  async function setSchedule(on: boolean) { setBusy(true); try { const r = await api(`/labels/${labelId}/team/schedule`, {on}); notify(r.say); await load() } catch (er) { notify((er as Error).message) } finally { setBusy(false) } }
   async function saveWake(e: React.FormEvent) { e.preventDefault(); setBusy(true); try { await api(`/labels/${labelId}/agents/claude-routine`, {url: url.trim(), token: token.trim()}); setUrl(''); setToken(''); notify('Saved. Studio2U wakes your cloud task whenever work is waiting.'); chime(); await load() } catch (e) { notify((e as Error).message) } finally { setBusy(false) } }
   const tone: Record<string, 'cyan' | 'gold' | 'red' | 'muted'> = {WORKING: 'cyan', IDLE: 'gold', STALLED: 'red', NEVER_RAN: 'red', NOT_CONNECTED: 'red'}
   const word: Record<string, string> = {WORKING: 'Working', IDLE: 'Idle', STALLED: 'Stalled', NEVER_RAN: 'Never ran', NOT_CONNECTED: 'Not connected'}
   return <div id="team" className="lw-release-tool lw-team">
     <p><b>Your team</b> <Badge tone={tone[d.state]}>{word[d.state] ?? d.state}</Badge> <small className="lw-muted">{d.queued} job(s) waiting · {d.waitingOnYou} waiting on you{d.lastActive ? ` · last worked ${new Date(String(d.lastActive).replace(' ', 'T') + (/Z$/.test(d.lastActive) ? '' : 'Z')).toLocaleString()}` : ''}</small></p>
     <p>{d.say}</p>
+    {role !== 'viewer' && d.schedule && <div className="lw-team-schedule">
+      {d.schedule.status === 'SCHEDULED'
+        ? <p><Badge tone="cyan">Runs every hour</Badge> Your {d.schedule.client ?? 'agent'} runs your team on its own. <button className="lw-link-btn" onClick={() => setSchedule(false)}>Turn off</button></p>
+        : d.schedule.status === 'CONSENTED'
+          ? <p><Badge tone="gold">Ready</Badge> Your agent sets up its hourly shift the next time it connects. Nothing to copy or paste.</p>
+          : <><p><b>Run my team every hour on its own?</b> One tap. Your agent (Claude Desktop or Codex) creates its own hourly Studio2U shift the next time it connects.</p>
+            <div className="lw-partner-row"><Button gold disabled={busy} onClick={() => setSchedule(true)}>Yes, keep my team running</Button></div></>}
+    </div>}
     {role !== 'viewer' && <>
+      <details><summary>Set it up by hand instead</summary>
       <h4>Make it run on its own (one paste)</h4>
       <ol className="lw-needs-list">
         <li><b>Claude Desktop</b> (recommended): paste this into a chat. It creates an hourly task on your computer that can use your browser and Agent Reach. Keep the app open and turn on Keep computer awake. <div className="lw-partner-row"><Button gold onClick={() => copy(d.scheduleAsk, 'Request')}>Copy for Claude Desktop</Button></div></li>
         <li><b>Codex app</b>: Automations, then New automation, every hour, paste the shift. <div className="lw-partner-row"><Button onClick={() => copy(d.runPrompt, 'Shift instructions')}>Copy shift instructions</Button></div></li>
         <li><b>Run one now</b>: paste the same shift into Claude or Codex once to see it work.</li>
       </ol>
+      </details>
       <details><summary>Computer off? Claude cloud wake-up {d.cloudWakeConfigured ? '(set up)' : ''}</summary>
         <small className="lw-muted">At claude.ai/code/routines create a task with the shift instructions and the Studio2U connector, add an API trigger, then paste its URL and token here. Studio2U wakes it whenever work is waiting. Cloud runs cannot use your screen or Agent Reach, so they handle desk work (messages, drafts, plans, checks) and leave browser jobs for your computer.</small>
         {role === 'owner' && <form className="lw-stacked-form" onSubmit={saveWake}><input placeholder="https://api.anthropic.com/v1/claude_code/routines/trig_.../fire" value={url} onChange={e => setUrl(e.target.value)} maxLength={300}/><input type="password" placeholder="sk-ant-oat01-... (only starts that one task)" value={token} onChange={e => setToken(e.target.value)} maxLength={400} autoComplete="off"/><Button disabled={busy || !url || !token} type="submit">Save wake-up</Button></form>}

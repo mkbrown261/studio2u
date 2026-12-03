@@ -105,6 +105,10 @@ export function registerActionTools(server: any, db: any, caller: Caller, author
     const closed = await closeInboxIfEmpty(db, a.labelId, msg.agent_id).catch(() => 0)
     return { replyId, employeeId: msg.agent_id, ...(closed ? { inboxJobClosed: true } : {}) }
   })
+  tool('schedule_shift', 'tasks:write', 'Record what happened with the hourly "Studio2U shift" scheduled task in your own app: SCHEDULED after you created it, DECLINED if the owner said no, UNSUPPORTED if your app cannot schedule tasks, REMOVED if you deleted it.', z.object({ labelId: id, status: z.enum(['SCHEDULED', 'DECLINED', 'UNSUPPORTED', 'REMOVED']), client: z.string().max(80).optional(), cadence: z.string().max(40).optional() }).strict(), async a => {
+    if (!caller.labelIds.includes(a.labelId)) throw new ServiceError('Label not authorized for this connection.', 403)
+    const { recordSchedule } = await import('./team'); return recordSchedule(db, a.labelId, caller.userId, { ...a, client: a.client ?? caller.clientName })
+  })
   tool('team_performance', 'tasks:read', 'Carla\'s scorecard for every employee (Carla, Eric, Executive, Builder, Ben): open, stale and duplicate jobs, done/failed in 30 days, time to finish, unanswered messages, cases waiting on the owner, and what to fix. Check it at the start of a shift and fix the worst first.', z.object({ labelId: id }).strict(), async a => {
     if (!caller.labelIds.includes(a.labelId)) throw new ServiceError('Label not authorized for this connection.', 403)
     const { getTeamPerformance } = await import('./performance'); return getTeamPerformance(db, a.labelId, caller.userId)

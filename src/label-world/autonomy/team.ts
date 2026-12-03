@@ -47,7 +47,7 @@ export async function teamSetup(db: any, label: string, actor: number, origin: s
   if (!(await memberRole(db, label, actor))) throw new ServiceError('Label not found', 404)
   const health = await teamHealth(db, label)
   return {
-    ...health, runPrompt: RUN_PROMPT, mcpUrl: `${origin}/label-world/mcp`,
+    ...health, schedule: await scheduleState(db, label, actor), runPrompt: RUN_PROMPT, mcpUrl: `${origin}/label-world/mcp`,
     scheduleAsk: `Create a scheduled task on this computer that runs every hour, named "Studio2U shift", with these instructions:\n\n${RUN_PROMPT}`,
     options: [
       { id: 'claude-desktop', name: 'Claude Desktop (recommended)', how: 'Paste the request into Claude Desktop. It creates an hourly task on your computer: it can use your browser and Agent Reach. Runs while the app is open and the computer is awake (turn on Keep computer awake in Settings).' },
@@ -67,4 +67,38 @@ export async function idleNotices(db: any, labelIds?: string[], at = new Date())
     sent += await notify(db, { label: l.label_id, kind: 'TEAM_IDLE', title: `Your team is waiting: ${h.queued} job(s) not started`, body: `${h.say}\nOne paste fixes it: Label World > Executive > Keep my team running.`, link: '/label-world/agents/executive#team', dedupe: `idle:${l.label_id}:${at.toISOString().slice(0, 10)}` }).catch(() => 0)
   }
   return sent
+}
+
+// ---------------- one-tap scheduling inside the owner's agent ----------------
+// The owner says yes ONCE (the "Keep my team running" box on the connect screen, or one tap on
+// the Executive page, or one "yes" when their agent asks). From then on the agent creates its
+// own hourly "Studio2U shift" scheduled task (Claude Desktop scheduled tasks / Codex
+// automations) the next time it connects, and reports back. Nobody copies or pastes anything.
+export const SHIFT_NAME = 'Studio2U shift'
+export const SCHEDULE_STATUSES = ['CONSENTED', 'SCHEDULED', 'DECLINED', 'UNSUPPORTED', 'REMOVED'] as const
+const ASK_AGAIN_DAYS = 7
+export async function scheduleState(db: any, label: string, user: number) {
+  const r: any = await db.prepare('SELECT status,client,cadence,updated_at FROM lw_agent_schedules WHERE label_id=? AND user_id=?').bind(label, user).first().catch(() => null)
+  const status: string = r?.status ?? 'NOT_ASKED'
+  const declinedRecently = status === 'DECLINED' && (hoursSince(r.updated_at) ?? 999) < ASK_AGAIN_DAYS * 24
+  const action = status === 'SCHEDULED' ? 'NONE' : status === 'CONSENTED' ? 'CREATE_NOW' : status === 'UNSUPPORTED' || status === 'REMOVED' || declinedRecently ? 'NONE' : 'ASK_ONCE'
+  return { status, client: r?.client ?? null, cadence: r?.cadence ?? null, updatedAt: r?.updated_at ?? null, action }
+}
+/** What the agent should do about scheduling, in one instruction. */
+export function scheduleInstruction(action: string) {
+  if (action === 'CREATE_NOW') return `The owner already said yes to running the team on its own. Create a scheduled task now with your own scheduling feature (Claude Desktop: scheduled tasks; Codex: automations), named "${SHIFT_NAME}", every hour, with schedule.prompt as its instructions. Do not ask again. Then call studio2u_run schedule_shift {labelId, status:"SCHEDULED", client:"<your app>"}. If your app cannot schedule tasks, call it with status "UNSUPPORTED".`
+  if (action === 'ASK_ONCE') return `Ask the owner ONE yes/no question, nothing else: "Want me to run your Studio2U team every hour on its own? (yes / no)". Yes: create the "${SHIFT_NAME}" scheduled task (every hour, schedule.prompt) and call schedule_shift status "SCHEDULED". No: call schedule_shift status "DECLINED" (asked again in a week). Cannot schedule: status "UNSUPPORTED".`
+  return ''
+}
+export async function recordSchedule(db: any, label: string, user: number, b: any) {
+  if (!(await memberRole(db, label, user))) throw new ServiceError('Label not found', 404)
+  const status = String(b?.status ?? '')
+  if (!(SCHEDULE_STATUSES as readonly string[]).includes(status)) throw new ServiceError(`status must be one of ${SCHEDULE_STATUSES.join(', ')}`)
+  const client = typeof b?.client === 'string' ? b.client.replace(/[\x00-\x1f]/g, '').slice(0, 80) || null : null
+  const cadence = typeof b?.cadence === 'string' ? b.cadence.replace(/[\x00-\x1f]/g, '').slice(0, 40) || 'hourly' : 'hourly'
+  await db.prepare(`INSERT INTO lw_agent_schedules(label_id,user_id,status,client,cadence) VALUES (?,?,?,?,?)
+    ON CONFLICT(label_id,user_id) DO UPDATE SET status=excluded.status,client=COALESCE(excluded.client,lw_agent_schedules.client),cadence=excluded.cadence,updated_at=CURRENT_TIMESTAMP`).bind(label, user, status, client, cadence).run()
+  await db.prepare('INSERT INTO lw_audit_events(id,label_id,actor_id,action,payload_json) VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), label, user, 'agent.schedule.' + status.toLowerCase(), JSON.stringify({ client, cadence })).run().catch(() => null)
+  const say = status === 'SCHEDULED' ? `Done: your ${client ?? 'agent'} now runs your Studio2U team every hour on its own.` : status === 'CONSENTED' ? 'Got it. Your agent sets up its hourly shift the next time it connects; no copying or pasting.' : status === 'DECLINED' ? 'OK, not now. I will ask again in a week.' : status === 'UNSUPPORTED' ? 'This agent app cannot schedule tasks. Use Claude Desktop (scheduled tasks) or the Codex app (automations) for hands-free shifts.' : 'Removed. Your team only works when you run a shift.'
+  return { ...(await scheduleState(db, label, user)), say }
 }

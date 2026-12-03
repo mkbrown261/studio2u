@@ -33,8 +33,10 @@ await full.close()
 
 // start: one call with everything needed
 const start = JSON.parse((await core.c.callTool({ name: 'studio2u_start', arguments: {} })).content[0].text)
-assert.equal(start.labels[0].unansweredMessages, 1); assert.ok(start.next[0].includes('inbox')); assert.ok(start.rules.length)
-assert.ok(tok(start) < 700)
+assert.equal(start.labels[0].unansweredMessages, 1); assert.ok(start.next.some(n => n.includes('inbox'))); assert.ok(start.rules.length)
+// The one-time scheduling offer comes first and carries the shift prompt; it disappears once answered.
+assert.match(start.next[0], /^FIRST: /); assert.ok(start.schedule?.prompt)
+{ const { schedule, ...rest } = start; rest.next = rest.next.filter(n => !n.startsWith('FIRST: ')); for (const l of rest.labels) delete l.schedule; assert.ok(tok(rest) < 700, 'steady-state start stays under budget') }
 assert.ok(!start.labels.some(l => l.labelId === 'X'), 'only authorized labels')
 
 // guide: compact signatures, each topic small
