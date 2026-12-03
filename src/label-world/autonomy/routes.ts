@@ -65,7 +65,9 @@ export function installAutonomyRoutes(app: any) {
   app.post(base + '/catalog/:trackId/soundexchange', wrap(async c => c.json(await sx.saveSxWork(c.env.DB, L(c), U(c), c.req.param('trackId'), (await body(c)).work))))
   app.post(base + '/catalog/:trackId/soundexchange/report', wrap(async c => c.json(await sx.reportSx(c.env.DB, L(c), U(c), c.req.param('trackId'), await body(c)))))
   app.get(base + '/registrations/ascap', wrap(async c => c.json(await ascap.registrationQueue(c.env.DB, L(c), U(c), 60))))
-  app.get(base + '/catalog/:trackId/ascap', wrap(async c => c.json(await ascap.prepareTrack(c.env.DB, L(c), U(c), c.req.param('trackId'), { verify: c.req.query('verify') === '1' }))))
+  // Same URL for both PROs: returns the BMI New Work steps when the label is with BMI.
+  app.get(base + '/catalog/:trackId/ascap', wrap(async c => { const { prepareRegistration } = await import('./bmi'); return c.json(await prepareRegistration(c.env.DB, L(c), U(c), c.req.param('trackId'), { verify: c.req.query('verify') === '1' })) }))
+  app.get(base + '/registrations', wrap(async c => c.json(await ascap.registrationQueue(c.env.DB, L(c), U(c), 60))))
   app.post(base + '/catalog/:trackId/work', wrap(async c => c.json(await ascap.saveTrackWork(c.env.DB, L(c), U(c), c.req.param('trackId'), (await body(c)).work))))
   app.post(base + '/catalog/:trackId/ascap/report', wrap(async c => c.json(await ascap.reportTrack(c.env.DB, L(c), U(c), c.req.param('trackId'), await body(c)))))
   app.post(base + '/catalog/:trackId', wrap(async c => c.json(await cases.updateTrack(c.env.DB, L(c), U(c), c.req.param('trackId'), await body(c)))))

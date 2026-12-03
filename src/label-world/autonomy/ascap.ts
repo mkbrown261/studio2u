@@ -44,6 +44,15 @@ export function halfShares(splits: number[]) {
   return floor
 }
 
+/** Splits of 100 -> shares that total exactly `total` (2 decimals). BMI with no publishers uses 200. */
+export function scaleShares(splits: number[], total: number) {
+  const cents = Math.round(total * 100), raw = splits.map(s => s * total), floor = raw.map(x => Math.floor(x))
+  let left = cents - floor.reduce((a, b) => a + b, 0)
+  const order = raw.map((x, i) => ({ i, r: x - Math.floor(x) })).sort((a, b) => b.r - a.r)
+  for (const o of order) { if (left <= 0) break; floor[o.i]++; left-- }
+  return floor.map(x => x / 100)
+}
+
 /** Everything the agent types, in form order, plus what to ask and what stops the registration. */
 export function ascapForm(w: WorkInput) {
   const i = w.intake, items: Item[] = [], writers: Writer[] = i.writers ?? []
@@ -177,14 +186,14 @@ export async function trackRow(db: any, label: string, id: string) {
   return t
 }
 export const workOf = (t: any): Intake => { try { return JSON.parse(t.work_json || '{}') } catch { return {} } }
-async function identity(db: any, label: string) { return db.prepare('SELECT artist_name,legal_name,aliases_json,pro,ipi FROM lw_label_identity WHERE label_id=?').bind(label).first() as Promise<any> }
-function isFeaturedOnly(t: any, id: any) {
+export async function identity(db: any, label: string) { return db.prepare('SELECT artist_name,legal_name,aliases_json,pro,ipi FROM lw_label_identity WHERE label_id=?').bind(label).first() as Promise<any> }
+export function isFeaturedOnly(t: any, id: any) {
   if (!id) return false
   const names = [id.artist_name, ...JSON.parse(id.aliases_json || '[]')].map((n: string) => norm(n))
   return !names.includes(norm(t.artist_credit)) && /feat|ft\.|with/i.test(t.title + ' ' + t.artist_credit)
 }
 /** Fill writer IPI/PRO/publisher from saved parties or the artist identity, by exact legal name only. */
-async function enrichWriters(db: any, label: string, work: Intake, id: any): Promise<Intake> {
+export async function enrichWriters(db: any, label: string, work: Intake, id: any): Promise<Intake> {
   if (!work.writers?.length) return work
   const parties = (await db.prepare('SELECT legal_name,pro,ipi,publisher_name,publisher_ipi FROM lw_parties WHERE label_id=?').bind(label).all()).results as any[]
   const writers = work.writers.map(w => {
@@ -229,12 +238,23 @@ export async function reportTrack(db: any, label: string, actor: number, trackId
   if (outcome !== 'NOT_MINE' && !evidence) throw new ServiceError('Say what you saw on ASCAP (confirmation text, work ID, or the Works list entry).')
   if (outcome === 'SUBMITTED' && t.pro_status === 'REGISTERED') throw new ServiceError('Already registered', 409)
   const status = outcome === 'SUBMITTED' ? t.pro_status === 'UNKNOWN' ? 'NOT_REGISTERED' : t.pro_status : outcome === 'NOT_MINE' ? 'NOT_MINE' : 'REGISTERED'
-  const note = `${new Date().toISOString().slice(0, 10)} ASCAP ${outcome.toLowerCase().replace('_', ' ')}${workId ? ` (work ${workId})` : ''}: ${evidence}`.slice(0, 1000)
+  const pro = (await identity(db, label))?.pro === 'BMI' ? 'BMI' : 'ASCAP'
+  const note = `${new Date().toISOString().slice(0, 10)} ${pro} ${outcome.toLowerCase().replace('_', ' ')}${workId ? ` (work ${workId})` : ''}: ${evidence}`.slice(0, 1000)
+  // The report IS the end of the agent's job: close the matching REGISTER_WORK task so it never
+  // sits in RUNNING until the lease expires (and gets retried / failed). SUBMITTED closes the
+  // fill job; REGISTERED / ALREADY_REGISTERED / NOT_MINE close every job for the song.
+  const modes = outcome === 'SUBMITTED' ? ['FILL'] : ['FILL', 'VERIFY']
+  const open = (await db.prepare(`SELECT id FROM lw_tasks WHERE label_id=? AND kind='REGISTER_WORK' AND status IN ('QUEUED','RUNNING') AND json_extract(input_json,'$.trackId')=? AND COALESCE(json_extract(input_json,'$.mode'),'FILL') IN (SELECT value FROM json_each(?))`).bind(label, trackId, JSON.stringify(modes)).all()).results as any[]
+  const result = JSON.stringify({ outcome: 'COMPLETED', summary: `${pro} ${outcome}${workId ? ` (work ${workId})` : ''}: ${evidence}`.slice(0, 1000), by: 'report_song_registration' })
   await db.batch([
     db.prepare(`UPDATE lw_catalog_tracks SET pro_status=?,pro_work_id=COALESCE(?,pro_work_id),pro_submitted_at=CASE WHEN ?='SUBMITTED' THEN CURRENT_TIMESTAMP ELSE pro_submitted_at END,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(status, workId, outcome, note, trackId),
-    db.prepare('INSERT INTO lw_audit_events(id,label_id,actor_id,action,payload_json) VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), label, actor, 'catalog.ascap.reported', JSON.stringify({ trackId, outcome, workId, evidence }))
+    db.prepare('INSERT INTO lw_audit_events(id,label_id,actor_id,action,payload_json) VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), label, actor, `catalog.${pro.toLowerCase()}.reported`, JSON.stringify({ trackId, outcome, workId, evidence })),
+    ...open.flatMap(t => [
+      db.prepare(`UPDATE lw_tasks SET status='COMPLETED',result_json=?,claimed_by=NULL,lease_until=NULL,run_after=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('QUEUED','RUNNING')`).bind(result, t.id),
+      db.prepare('INSERT INTO lw_task_events(label_id,task_id,status,payload_json) VALUES (?,?,?,?)').bind(label, t.id, 'COMPLETED', JSON.stringify({ by: 'report_song_registration', outcome }))
+    ])
   ])
-  return { trackId, outcome, proStatus: status }
+  return { trackId, outcome, proStatus: status, pro, tasksClosed: open.length, say: open.length ? 'Saved, and the registration job is marked done. No need to call complete_task (it is safe if you do).' : 'Saved.' }
 }
 /** Songs to register next: not registered first, then unchecked. Shows which are ready to fill right now. */
 export async function registrationQueue(db: any, label: string, actor: number, limit = 25) {
@@ -242,28 +262,35 @@ export async function registrationQueue(db: any, label: string, actor: number, l
   const rows = (await db.prepare(`SELECT id FROM lw_catalog_tracks WHERE label_id=? AND confirmed=1 AND pro_status IN ('NOT_REGISTERED','UNKNOWN')
     ORDER BY pro_status='NOT_REGISTERED' DESC, pro_submitted_at IS NOT NULL, release_date DESC LIMIT ?`).bind(label, Math.min(limit, 60)).all()).results as any[]
   const out = []
-  for (const r of rows) { const p = await prepareTrack(db, label, actor, r.id); out.push({ trackId: r.id, title: p.song.title, artist: p.song.artist, proStatus: p.song.proStatus, submittedAt: p.song.submittedAt, status: p.status, needs: p.asks.map(a => a.note), stops: p.stops.map(s => s.note) }) }
+  const pro = (await identity(db, label))?.pro === 'BMI' ? 'BMI' : 'ASCAP'
+  const prep = pro === 'BMI' ? (await import('./bmi')).prepareBmi : prepareTrack
+  for (const r of rows) { const p = await prep(db, label, actor, r.id); out.push({ trackId: r.id, title: p.song.title, artist: p.song.artist, proStatus: p.song.proStatus, submittedAt: p.song.submittedAt, status: p.status, needs: p.asks.map(a => a.note), stops: p.stops.map(s => s.note) }) }
   const sum: any = await db.prepare(`SELECT COUNT(*) AS songs, SUM(pro_status='REGISTERED') AS registered FROM lw_catalog_tracks WHERE label_id=? AND confirmed=1 AND pro_status<>'NOT_MINE'`).bind(label).first()
-  return { progress: `${sum?.registered ?? 0} of ${sum?.songs ?? 0} registered`, ready: out.filter(x => x.status === 'READY' && !x.submittedAt).length, songs: out }
+  return { pro, progress: `${sum?.registered ?? 0} of ${sum?.songs ?? 0} registered`, ready: out.filter(x => x.status === 'READY' && !x.submittedAt).length, songs: out }
 }
 /** Engine: ready songs become screen tasks; submitted songs get a check-back. Owner still presses Submit. */
 export async function queueRegistrations(db: any, enqueue: (t: any) => Promise<boolean>, labelIds?: string[]) {
-  const labels = (await db.prepare(`SELECT label_id FROM lw_label_identity WHERE pro='ASCAP' AND (? IS NULL OR label_id IN (SELECT value FROM json_each(?)))`).bind(labelIds ? 1 : null, JSON.stringify(labelIds ?? [])).all()).results as any[]
+  const { bmiForm } = await import('./bmi')
+  const labels = (await db.prepare(`SELECT label_id,pro FROM lw_label_identity WHERE pro IN ('ASCAP','BMI') AND (? IS NULL OR label_id IN (SELECT value FROM json_each(?)))`).bind(labelIds ? 1 : null, JSON.stringify(labelIds ?? [])).all()).results as any[]
   let n = 0
-  for (const { label_id } of labels) {
+  for (const { label_id, pro } of labels) {
+    const site = pro === 'BMI' ? 'BMI' : 'ASCAP', key = pro === 'BMI' ? 'bmi' : 'ascap'
     const tracks = (await db.prepare(`SELECT * FROM lw_catalog_tracks WHERE label_id=? AND confirmed=1 AND pro_status IN ('NOT_REGISTERED','UNKNOWN') AND work_json<>'{}' LIMIT 40`).bind(label_id).all()).results as any[]
     const id = await identity(db, label_id)
     for (const t of tracks) {
       const work = await enrichWriters(db, label_id, workOf(t), id)
       if (t.pro_submitted_at) {
         const ageDays = (Date.now() - Date.parse(t.pro_submitted_at.replace(' ', 'T') + 'Z')) / 86400000
-        if (ageDays >= 10 && await enqueue({ label: label_id, kind: 'REGISTER_WORK', role: 'publishing_administrator', capability: 'SCREEN_CONTROL', title: `Check ASCAP shows "${t.title}" as registered`, input: { trackId: t.id, mode: 'VERIFY' }, dedupe: `ascap-verify:${t.id}:${new Date().toISOString().slice(0, 7)}` })) n++
+        if (ageDays >= 10 && await enqueue({ label: label_id, kind: 'REGISTER_WORK', role: 'publishing_administrator', capability: 'SCREEN_CONTROL', title: `Check ${site} shows "${t.title}" as registered`, input: { trackId: t.id, mode: 'VERIFY', pro: site }, dedupe: `${key}-verify:${t.id}:${new Date().toISOString().slice(0, 7)}` })) n++
         continue
       }
-      const form = ascapForm({ title: t.title, artistCredit: t.artist_credit, releaseDate: t.release_date, isrc: t.isrc, durationSec: t.duration_sec, intake: work, released: true })
+      const wi = { title: t.title, artistCredit: t.artist_credit, releaseDate: t.release_date, isrc: t.isrc, durationSec: t.duration_sec, intake: work, released: true }
+      const form = pro === 'BMI' ? bmiForm({ ...wi, account: { legalName: id?.legal_name ?? null, ipi: id?.ipi ?? null } }) : ascapForm(wi)
       if (form.status !== 'READY') continue
+      // One open job per song: the open one re-reads the latest answers when it is claimed.
+      if (await db.prepare(`SELECT 1 FROM lw_tasks WHERE label_id=? AND kind='REGISTER_WORK' AND status IN ('QUEUED','RUNNING') AND json_extract(input_json,'$.trackId')=?`).bind(label_id, t.id).first()) continue
       const sig = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(form.items.filter(x => x.action === 'FILL')))).then(b => [...new Uint8Array(b)].slice(0, 6).map(x => x.toString(16).padStart(2, '0')).join(''))
-      if (await enqueue({ label: label_id, kind: 'REGISTER_WORK', role: 'publishing_administrator', capability: 'SCREEN_CONTROL', title: `Register "${t.title}" at ASCAP (you press Submit)`, input: { trackId: t.id, mode: 'FILL' }, dedupe: `ascap:${t.id}:${sig}` })) n++
+      if (await enqueue({ label: label_id, kind: 'REGISTER_WORK', role: 'publishing_administrator', capability: 'SCREEN_CONTROL', title: `Register "${t.title}" at ${site} (you press Submit)`, input: { trackId: t.id, mode: 'FILL', pro: site }, dedupe: `${key}:${t.id}:${sig}` })) n++
     }
   }
   return n

@@ -1,8 +1,8 @@
 // "Do it", not "tell me about it". When the owner asks for an ACTION that already has a job
 // behind it, run the job right away instead of opening a question-and-answer case:
-//   - "register my songs on ASCAP" / "use screen control" -> save PRO = ASCAP, queue one
+//   - "register my songs on ASCAP" (or BMI) / "use screen control" -> save the PRO, queue one
 //     REGISTER_WORK screen-control task per ready song (the agent fills ASCAP's Register a Work
-//     form, the owner presses Submit), wake the agent, and ask in ONE message only what blocks
+//     form or BMI's 5-step New Work form, the owner approves Submit), wake the agent, and ask in ONE message only what blocks
 //     the other songs (writers/splits, IPI, publisher). Never mentions emails.
 //   - "get to know me" / an Apple Music or Spotify artist link / "I am X not Y" -> fix the
 //     artist name, save the owner's own links as confirmed, run the free public lookup, queue
@@ -85,9 +85,10 @@ async function registerAtAscap(db: any, label: string, actor: number, text: stri
     await db.prepare('UPDATE lw_label_identity SET pro=COALESCE(?,pro),ipi=COALESCE(?,ipi),updated_at=CURRENT_TIMESTAMP WHERE label_id=?').bind(proM ? pro : null, ipi, label).run()
     if (proM) did.push('pro'); if (ipi) did.push('ipi')
   }
-  if (pro && pro !== 'ASCAP') {
-    return { reply: `Saved: you're with ${pro}. The screen-control registration workflow is built for ASCAP's Register a Work form, so I can't fill ${pro}'s site yet. Your team can list exactly what to enter for each song instead.`, did, caseId: ctx.caseId, done: true }
+  if (pro && pro !== 'ASCAP' && pro !== 'BMI') {
+    return { reply: `Saved: you're with ${pro}. The screen-control registration workflows are built for ASCAP and BMI, so I can't fill ${pro}'s site yet. Your team can list exactly what to enter for each song instead.`, did, caseId: ctx.caseId, done: true }
   }
+  const site = pro === 'BMI' ? 'BMI' : 'ASCAP'
   const legal = idr.legal_name as string | null
   const songs = (await db.prepare(`SELECT id,title,work_json FROM lw_catalog_tracks WHERE label_id=? AND confirmed=1 AND pro_status IN ('NOT_REGISTERED','UNKNOWN') LIMIT 60`).bind(label).all()).results as any[]
   const isMe = (n: string) => Boolean(legal) && tight(n) === tight(legal!)
@@ -133,15 +134,17 @@ async function registerAtAscap(db: any, label: string, actor: number, text: stri
   const w = open.length ? await wake(db, label, ctx) : 'NONE'
 
   // 3) Keep the "Register my songs" case in step so it never re-asks the PRO.
-  const caseId = await syncRegisterCase(db, label, actor, ctx, { pro: `ASCAP${ipi ?? idr.ipi ? ` (IPI ${ipi ?? idr.ipi})` : ''}`, text })
+  const caseId = await syncRegisterCase(db, label, actor, ctx, { pro: `${site}${ipi ?? idr.ipi ? ` (IPI ${ipi ?? idr.ipi})` : ''}`, text })
 
   const lines: string[] = []
-  lines.push(open.length ? 'On it: registering your songs on ASCAP with screen control. No emails.' : 'Registering your songs on ASCAP with screen control (no emails).')
+  lines.push(open.length ? `On it: registering your songs on ${site} with screen control. No emails.` : `Registering your songs on ${site} with screen control (no emails).`)
   if (say.length) lines.push('', ...say.map(s => `• ${s}`))
   lines.push('', `Progress: ${q.progress}.`)
   if (open.length) {
-    lines.push(`${open.length} song${open.length === 1 ? ' is' : 's are'} queued for your agent${queued ? ` (${queued} just added)` : ''}: ${open.slice(0, 8).map(o => o.title.replace(/^Register |^Check ASCAP shows | at ASCAP \(you press Submit\)$| as registered$/g, '')).join(', ')}${open.length > 8 ? ', …' : ''}.`)
-    lines.push('For each song it opens members.ascap.com > Works > Register a Work in your logged-in browser, checks Works first so nothing is registered twice, types every field exactly as the form shows, presses Save, and stops for you to press Submit.')
+    lines.push(`${open.length} song${open.length === 1 ? ' is' : 's are'} queued for your agent${queued ? ` (${queued} just added)` : ''}: ${open.slice(0, 8).map(o => o.title.replace(/^Register |^Check (ASCAP|BMI) shows | at (ASCAP|BMI) \(you press Submit\)$| as registered$/g, '')).join(', ')}${open.length > 8 ? ', …' : ''}.`)
+    lines.push(site === 'BMI'
+      ? 'For each song it opens applications.bmi.com > Works Registration > New Work in your logged-in browser, checks your BMI catalog first so nothing is registered twice, goes through all 5 steps exactly as the screens show (writer shares total 200% when there is no publisher), and stops for you to approve Submit.'
+      : 'For each song it opens members.ascap.com > Works > Register a Work in your logged-in browser, checks Works first so nothing is registered twice, types every field exactly as the form shows, presses Save, and stops for you to approve Submit.')
     lines.push(agentLine(w))
   }
   const blocked = q.songs.filter(s => s.status === 'BLOCKED')
@@ -153,13 +156,15 @@ async function registerAtAscap(db: any, label: string, actor: number, text: stri
   const ask: string[] = []
   if (needs.length) {
     const noWriters = needs.filter(s => s.needs.some(n => /Who wrote this song|You are featured/.test(n)))
-    const needIpi = needs.some(s => s.needs.some(n => legal && n.includes(`${legal}'s IPI`)))
+    const needIpi = site === 'ASCAP' && needs.some(s => s.needs.some(n => legal && n.includes(`${legal}'s IPI`)))
     const otherIpi = [...new Set(needs.flatMap(s => s.needs.map(n => /What is (.+?)'s IPI number/.exec(n)?.[1]).filter((x): x is string => Boolean(x) && !(legal && x === legal))))]
     const needPub = needs.some(s => s.needs.some(n => legal && n.startsWith(`Does ${legal} have a publisher`)))
     const otherPub = [...new Set(needs.flatMap(s => s.needs.map(n => /^Does (.+?) have a publisher/.exec(n)?.[1]).filter((x): x is string => Boolean(x) && !(legal && x === legal))))]
     if (noWriters.length) ask.push(`Who wrote ${noWriters.length === needs.length && noWriters.length > 3 ? `these ${noWriters.length} songs` : noWriters.slice(0, 6).map(s => `"${s.title}"`).join(', ') + (noWriters.length > 6 ? ` and ${noWriters.length - 6} more` : '')}? If it was all you, say "just me". Otherwise one line per song, like: ${noWriters[0].title}: me 50%, John Smith 50%`)
     if (needIpi && !idr.ipi && !ipi) ask.push('Your IPI number (ASCAP Member Access shows it on your profile). Paste it here.')
-    if (needPub) ask.push('Do you have your own publishing company at ASCAP? Say "no publisher", or "my publisher is …".')
+    if (needPub) ask.push(`Do you have your own publishing company at ${site}? Say "no publisher", or "my publisher is …".`)
+    const needPro = [...new Set(needs.flatMap(s => s.needs.map(n => /^What PRO is (.+?) with/.exec(n)?.[1]).filter((x): x is string => Boolean(x))))]
+    if (needPro.length) ask.push(`What PRO is ${needPro.slice(0, 5).join(', ')} with (BMI, ASCAP, SESAC, or none)?`)
     if (otherIpi.length) ask.push(`IPI numbers for ${otherIpi.slice(0, 5).join(', ')} (optional: the agent can search ASCAP by name, but IPI avoids picking the wrong person).`)
     if (otherPub.length) ask.push(`Do ${otherPub.slice(0, 5).join(', ')} have a publisher? Say "no publisher" for them or name it.`)
   }
@@ -184,7 +189,7 @@ async function syncRegisterCase(db: any, label: string, actor: number, ctx: Ctx,
   const facts: Record<string, string> = { pro: f.pro }
   // The publisher question is answered per writer on the form, not as a case fact.
   if (!have.publisher || /\bascap\b/i.test(String(have.publisher))) facts.publisher = SKIPPED
-  if (id) { await updateCase(db, label, actor, id, { facts, note: `Owner said: "${f.text.slice(0, 300)}" → queued ASCAP screen-control registrations.` }, 'owner'); return id }
+  if (id) { await updateCase(db, label, actor, id, { facts, note: `Owner said: "${f.text.slice(0, 300)}" → queued ${f.pro.split(' ')[0]} screen-control registrations.` }, 'owner'); return id }
   const d = await openCase(db, label, actor, { playbook: 'register-songs', facts: { ...facts, story: f.text.slice(0, 2000) } }, 'owner')
   return d.case.id as string
 }

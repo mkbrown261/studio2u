@@ -21,6 +21,7 @@ export const SINGLE_OPEN: string[] = ['KNOW_ARTIST', 'BRAND_KICKOFF', 'SETUP_SHO
 /** Is there already an open job of this kind for the label? */
 export async function openTask(db: any, label: string, kind: string) { return Boolean(await db.prepare("SELECT 1 FROM lw_tasks WHERE label_id=? AND kind=? AND status IN ('QUEUED','RUNNING')").bind(label, kind).first()) }
 const LEASE_MINUTES = 15
+const SCREEN_LEASE_MINUTES = 45
 const now = () => new Date().toISOString()
 const later = (ms: number) => new Date(Date.now() + ms).toISOString()
 
@@ -156,11 +157,13 @@ export async function recoverLeases(db: any) {
 export async function claimTask(db: any, o: { labels: string[]; agent: string; screen: boolean; kinds?: string[] }) {
   const t = now(), caps = o.screen ? ['ANY', 'SCREEN_CONTROL'] : ['ANY']
   const kinds = o.kinds?.length ? o.kinds : [...taskKinds]
-  return db.prepare(`UPDATE lw_tasks SET status='RUNNING',claimed_by=?,lease_until=?,attempts=attempts+1,updated_at=CURRENT_TIMESTAMP
+  // Filling a multi-step site form in the owner's browser takes longer than 15 minutes; a lease
+  // that expires mid-form would re-queue the job and a second agent could start the same form.
+  return db.prepare(`UPDATE lw_tasks SET status='RUNNING',claimed_by=?,lease_until=CASE WHEN capability='SCREEN_CONTROL' THEN ? ELSE ? END,attempts=attempts+1,updated_at=CURRENT_TIMESTAMP
     WHERE id=(SELECT id FROM lw_tasks WHERE status='QUEUED' AND label_id IN (SELECT value FROM json_each(?)) AND label_id NOT IN (SELECT label_id FROM lw_agent_control WHERE paused=1) AND capability IN (SELECT value FROM json_each(?))
       AND kind IN (SELECT value FROM json_each(?)) AND (run_after IS NULL OR run_after<=?) ORDER BY created_at,id LIMIT 1) AND status='QUEUED'
     RETURNING id,label_id,release_id,kind,capability,title,input_json,attempts,lease_until`)
-    .bind(o.agent.slice(0, 100), later(LEASE_MINUTES * 60000), JSON.stringify(o.labels), JSON.stringify(caps), JSON.stringify(kinds), t).first()
+    .bind(o.agent.slice(0, 100), later(SCREEN_LEASE_MINUTES * 60000), later(LEASE_MINUTES * 60000), JSON.stringify(o.labels), JSON.stringify(caps), JSON.stringify(kinds), t).first()
 }
 
 /** Optional: wake the user's own Claude Code scheduled task through its documented /fire endpoint. */

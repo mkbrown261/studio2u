@@ -82,7 +82,7 @@ assert.equal(sqlite.prepare("SELECT ipi FROM lw_label_identity WHERE label_id='l
 const reg = tasks('REGISTER_WORK')
 assert.deepEqual(reg.map(x => x.title), ['Register "22" at ASCAP (you press Submit)', 'Register "Crash and Burn" at ASCAP (you press Submit)'])
 assert.ok(reg.every(x => x.capability === 'SCREEN_CONTROL' && x.agent_role === 'publishing_administrator' && JSON.parse(x.input_json).mode === 'FILL'))
-assert.match(t.reply, /2 songs are queued/); assert.match(t.reply, /press Submit/); assert.match(t.reply, /Register a Work/)
+assert.match(t.reply, /2 songs are queued/); assert.match(t.reply, /approve Submit/); assert.match(t.reply, /Register a Work/)
 assert.equal(t.done, true)
 const w2 = JSON.parse(sqlite.prepare("SELECT work_json FROM lw_catalog_tracks WHERE id='t2'").get().work_json).writers
 assert.deepEqual(w2, [{ legalName: 'Mason Brown', role: 'writer', split: 100, noPublisher: true }])
@@ -104,9 +104,9 @@ sqlite.exec("INSERT INTO lw_agent_control(label_id,paused) VALUES ('lab-a',1)")
 t = await say('register my songs on ascap'); assert.match(t.reply, /stopped/); assert.equal(tasks('REGISTER_WORK').length, 2)
 sqlite.exec("DELETE FROM lw_agent_control")
 
-// ---------- other PRO: saved, honest about the workflow ----------
+// ---------- unsupported PRO: saved, honest about the workflow ----------
 sqlite.exec("UPDATE lw_label_identity SET pro=NULL")
-t = await say('register my songs on BMI'); assert.match(t.reply, /built for ASCAP/)
+t = await say('register my songs on SESAC'); assert.match(t.reply, /built for ASCAP and BMI/)
 sqlite.exec("UPDATE lw_label_identity SET pro='ASCAP'")
 
 // ---------- the TV-money story still opens its case ----------
