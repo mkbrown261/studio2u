@@ -20,7 +20,7 @@ export function caseTitle(playbook: string, f: Record<string, any>) {
   return (pb?.name ?? 'Case').slice(0, 200)
 }
 
-export async function talk(db: any, label: string, actor: number, b: any, fetcher?: Fetcher) {
+export async function talk(db: any, label: string, actor: number, b: any, fetcher?: Fetcher, opts: { env?: any; lookup?: any; wakeFetch?: typeof fetch } = {}) {
   await requireEditor(db, label, actor)
   const text = typeof b?.text === 'string' ? b.text.trim() : ''
   if (!text || text.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new ServiceError('Say what happened (up to 4000 characters).')
@@ -38,6 +38,26 @@ export async function talk(db: any, label: string, actor: number, b: any, fetche
         ])
       }
       return { handled: true, command: true, did: cmd.did, caseId: null, opened: false, reused: false, case: null, reply: cmd.reply, found: [], ask: [], confirm: [], options: null, done: true }
+    }
+  }
+  // Actions with a real job behind them run now (ASCAP screen-control registration, know me),
+  // even while a case is open: "use screen control and put my songs on ASCAP" is not an answer
+  // to a case question.
+  if (!/^\s*(stop|resume)\b/i.test(text)) {
+    const open: any = b?.caseId ? await db.prepare('SELECT id,playbook,status FROM lw_cases WHERE label_id=? AND id=?').bind(label, String(b.caseId)).first() : null
+    const active = open && !['RESOLVED', 'CLOSED'].includes(open.status) ? open : null
+    const { ownerAction } = await import('./actions')
+    const act = await ownerAction(db, label, actor, text, { activePlaybook: active?.playbook ?? null, caseId: active?.id ?? null, env: opts.env, lookup: opts.lookup, wakeFetch: opts.wakeFetch })
+    if (act) {
+      if (agent) {
+        const uid = crypto.randomUUID()
+        await db.batch([
+          db.prepare("INSERT INTO lw_employee_messages(id,label_id,user_id,agent_id,role,content,status) VALUES (?,?,?,?,'user',?,'COMPLETED')").bind(uid, label, actor, agent, text),
+          db.prepare("INSERT INTO lw_employee_messages(id,label_id,user_id,agent_id,role,content,status,reply_to,provider,model) VALUES (?,?,?,?,'assistant',?,'COMPLETED',?,'studio2u','action')").bind(crypto.randomUUID(), label, actor, agent, act.reply, uid)
+        ])
+      }
+      const c: any = act.caseId ? await db.prepare('SELECT id,title,status,deadline FROM lw_cases WHERE id=?').bind(act.caseId).first() : null
+      return { handled: true, action: true, did: act.did, caseId: act.done ? null : act.caseId, opened: false, reused: Boolean(c), case: c, reply: act.reply, found: [], ask: [], confirm: [], options: null, done: act.done }
     }
   }
   const tracks = (await db.prepare(`SELECT title,work_json FROM lw_catalog_tracks WHERE label_id=? AND pro_status<>'NOT_MINE' LIMIT 400`).bind(label).all()).results as any[]

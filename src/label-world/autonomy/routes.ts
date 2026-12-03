@@ -107,7 +107,7 @@ export function installAutonomyRoutes(app: any) {
   app.post(base + '/partner/checkin', wrap(async c => c.json({ text: await partner.postCheckin(E(c), L(c), U(c)) })))
   app.get(base + '/merch/sales', wrap(async c => c.json(await merch.merchSales(E(c), L(c), U(c)))))
   // Plain-language intake: talk, we fill the boxes and answer in the same box.
-  app.post(base + '/talk', wrap(async c => c.json(await talk(c.env.DB, L(c), U(c), await body(c)))))
+  app.post(base + '/talk', wrap(async c => c.json(await talk(c.env.DB, L(c), U(c), await body(c), undefined, { env: c.env }))))
   app.get(base + '/cases', wrap(async c => c.json({ cases: await cases.listCases(c.env.DB, L(c), U(c)) })))
   app.post(base + '/cases', wrap(async c => c.json(await cases.openCase(c.env.DB, L(c), U(c), await body(c), 'owner'), 201)))
   app.get(base + '/cases/:caseId', wrap(async c => c.json(await cases.getCase(c.env.DB, L(c), U(c), c.req.param('caseId')))))

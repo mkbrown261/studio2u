@@ -124,6 +124,20 @@ export async function resolveTv(text: string, fetcher: Fetcher, known: { showId?
   }
 }
 
+// Owner says "skip this" / "don't worry about that" / "I said..." -> stop asking that
+// question instead of saving the words as the answer. Short non-answers ("you
+// understand", "what?") and shouted frustration count too. Plain yes/no/ok are left
+// alone (they confirm things like a TV episode).
+export const SKIPPED = 'Skipped (you said it is not needed)'
+export function isSkip(text: string) {
+  const t = text.trim()
+  if (t.length > 160) return false
+  if (/\b(skip|don'?t worry|dont worry|not (important|relevant|needed|necessary)|doesn'?t matter|does not matter|n\/a|no idea|i don'?t know|idk|i (already )?said|already (told|said|answered)|leave (it|that)( alone)?|forget (it|that|about (it|that|him|her|them))|stop asking|move on|not my problem)\b/i.test(t)) return true
+  if (/^\s*(you understand|understand\??|you get it|what\??|huh\??|\?+|whatever|why\??)\s*[.!?]*\s*$/i.test(t)) return true
+  const letters = t.replace(/[^A-Za-z]/g, '')
+  return letters.length >= 6 && letters === letters.toUpperCase() && /!{2,}/.test(t)
+}
+
 const epLabel = (e: any) => `Season ${e.season}, Episode ${e.number}${e.name ? ` "${e.name}"` : ''}`
 
 /**
@@ -173,6 +187,32 @@ export async function understand(text: string, ctx: { playbook?: string | null; 
     if (!have.where) { const w = ['website', 'site', 'spotify', 'youtube', 'instagram', 'tiktok', 'shows', 'linktree'].filter(k => t.includes(k)); if (w.length) set('where', 'Where to sell', w.join(', '), 'from what you said') }
     if (!have.artOwnership && /(i (made|drew|designed|own) (it|the (logo|art))|my (own )?(logo|art|cover)|i paid (someone|a designer))/.test(t)) set('artOwnership', 'Art ownership', 'Owner says they own the art', 'from what you said')
   }
+  if (playbook === 'name-dispute') {
+    const t = text.toLowerCase()
+    if (!have.litigation && /(litigation|lawsuit|\bsued\b|\bsuing\b|in court|court case|my (lawyer|attorney)|attorney (is|has)|lawyer (is|has))/.test(t)) {
+      set('litigation', 'Legal status', 'Already in litigation over the name (your attorney has the proof)', 'from what you said')
+      // The proof questions belong to the lawsuit; don't ask for them again here.
+      for (const k of ['firstUse', 'evidence', 'trademark']) if (have[k] == null && facts[k] == null) facts[k] = 'With your attorney (already in litigation)'
+    }
+    if (!have.harm && /(money|paid|pay me|royalt|payout|revenue|\bchecks?\b|streams? (go|going)|getting my)/.test(t)) {
+      set('harm', 'What is going wrong', 'Money from your music is not reaching you', 'from what you said')
+    }
+    if (!have.otherArtist) {
+      const named = /(?:his|her|their|the other (?:guy|artist|one)'?s?)\s+name\s+is\s+([^,.!?\n]{2,40})/i.exec(text)
+      const notes: string[] = []
+      if (named) notes.push(named[1].trim())
+      if (/\bproducer\b/.test(t)) notes.push('a producer')
+      if (/(no music out|no (songs|releases) out|doesn'?t have (any )?music|has no music)/.test(t)) notes.push('no music out as an artist')
+      if (/(not me|isn'?t me|that'?s not me)/.test(t)) notes.push('not you')
+      if (notes.length) set('otherArtist', 'Other person', notes.join(', '), 'from what you said')
+    }
+  }
+  if (playbook === 'register-songs' || playbook === 'bmi-registration') {
+    const pro = /\b(ascap|bmi|sesac|gmr)\b/i.exec(text)?.[1]?.toUpperCase()
+    const ipi = /\b(\d[\d\s.-]{7,14}\d)\b/.exec(text)?.[1]?.replace(/[\s.-]/g, '')
+    if (pro && !have.pro) set('pro', 'PRO', `${pro}${ipi && /^\d{9,11}$/.test(ipi) ? ` (IPI ${ipi})` : ''}`, 'from what you said')
+    if (!have.publisher && /\b(no publisher|don'?t have (a )?publish(er|ing)|no publishing|self[- ]?admin)\b/i.test(text)) set('publisher', 'Publisher', 'No publisher', 'from what you said')
+  }
   const songTitle = facts.songTitle ?? have.songTitle
   if (pb?.needs.some(n => n.key === 'writers') && !have.writers) {
     const w = writersFrom(text, ctx.me) ?? (songTitle && ctx.me.writersFor ? ctx.me.writersFor(songTitle) : null)
@@ -183,11 +223,25 @@ export async function understand(text: string, ctx: { playbook?: string | null; 
   let missing = (pb?.needs ?? []).filter(n => all[n.key] == null)
   if (ctx.facts && !found.length && missing.length) {
     const target = missing.find(n => n.required) ?? missing[0]
-    if (target && text.trim().length >= 2 && !/^\s*(yes|no|ok|okay)\s*$/i.test(text)) { set(target.key, target.question.replace(/\?.*$/, ''), text.trim().slice(0, 1000), 'your answer'); missing = missing.filter(n => n !== target) }
+    if (target && isSkip(text)) {
+      // "Don't worry about that": record the skip so it is never asked again.
+      facts[target.key] = SKIPPED
+      found.push({ key: target.key, label: target.question.replace(/[?:].*$/, ''), value: 'skipped, not asking again', how: 'you said skip' })
+      missing = missing.filter(n => n !== target)
+    } else if (target && text.trim().length >= 2 && !/^\s*(yes|no|ok|okay)\s*$/i.test(text)) { set(target.key, target.question.replace(/\?.*$/, ''), text.trim().slice(0, 1000), 'your answer'); missing = missing.filter(n => n !== target) }
   }
   if (!ctx.facts && text.trim()) facts.story = text.trim().slice(0, 2000)
   const ask = missing.filter(n => n.required || ['episode', 'howUsed', 'license'].includes(n.key)).filter(n => !(n.key === 'episode' && confirm.length)).map(n => ({ key: n.key, question: n.key === 'writers' && songTitle ? `Who wrote "${songTitle}" and what are the splits? If it was just you, say "just me".` : n.question + (n.required ? '' : ' (skip if you don\'t know)') }))
   return { playbook, facts, found, confirm, ask, ...(options ? { options } : {}) }
+}
+
+// What happens next, per playbook. Screen-control playbooks never promise emails.
+const DONE: Record<string, string> = {
+  'register-songs': 'That\'s everything I need. Say "register my songs on ASCAP" and your agent fills ASCAP\'s Register a Work form in your logged-in browser with screen control, song by song. You press Submit.',
+  'bmi-registration': 'That\'s everything I need. Your agent fills the registration in your logged-in browser with screen control. You press Submit.',
+  'social-intel': 'That\'s everything I need. Your agent reads those accounts read-only in your logged-in browser (no posting, liking or DMs) and reports what is working.',
+  'merch-drop': 'That\'s everything I need. Your team drafts the designs and the shop setup; nothing goes public until you approve it.',
+  'split-sheet': 'That\'s everything I need. Your team drafts the split sheet for everyone to sign.'
 }
 
 /** One chat message in plain words: what I figured out, what I still need. */
@@ -199,6 +253,6 @@ export function sayUnderstood(u: Understood, opened: { title: string; deadline: 
   if (u.confirm.length) { lines.push(''); for (const c of u.confirm) lines.push(c) }
   if (u.ask.length) { lines.push('', u.ask.length === 1 ? 'One thing I still need:' : 'I still need:'); u.ask.forEach((a, i) => lines.push(`${u.ask.length === 1 ? '' : `${i + 1}. `}${a.question}`)) }
   if (u.confirm.length || u.ask.length) lines.push('', 'Answer right here, in your own words.')
-  else lines.push('', 'That\'s everything I need. Your team takes it from here: finding who to contact and drafting the emails for you to approve.')
+  else lines.push('', DONE[u.playbook ?? ''] ?? 'That\'s everything I need. Your team takes it from here: finding who to contact and drafting the emails for you to approve.')
   return lines.join('\n').trim()
 }
