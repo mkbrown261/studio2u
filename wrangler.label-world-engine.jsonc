@@ -5,6 +5,7 @@
  "compatibility_date":"2026-10-12",
  "compatibility_flags":["nodejs_compat"],
  "workers_dev":false,
+ "observability":{"enabled":true},
  "preview_urls":false,
  // Every 5 minutes: refresh packets, queue agent work, recover stuck tasks, follow-ups.
  "triggers":{"crons":["*/5 * * * *"]},

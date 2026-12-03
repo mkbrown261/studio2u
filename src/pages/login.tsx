@@ -21,6 +21,9 @@ export function LoginPage({ error }: { error?: string }) {
         <button type="submit" class="w-full bg-gold hover:bg-gold-light text-ink font-semibold py-3 rounded-lg transition">
           Log In
         </button>
+        <p class="text-center text-sm">
+          <a href="/forgot-password" class="text-muted hover:text-gold">Forgot your password?</a>
+        </p>
         <p class="text-center text-sm text-muted">
           Don't have an account? <a href="/signup" class="text-gold hover:underline">Sign up</a>
         </p>

@@ -31,6 +31,7 @@ export interface PackagePurchase {
   stripe_checkout_session_id: string | null
   stripe_payment_intent_id: string | null
   status: 'pending_payment' | 'active' | 'depleted' | 'cancelled'
+  cancel_reason?: string | null
   created_at: string
   updated_at: string
 }
@@ -104,6 +105,24 @@ export async function getPackagePurchasesForEngineer(db: D1Database, engineerPro
   const { results } = await db
     .prepare('SELECT * FROM package_purchases WHERE engineer_profile_id = ? ORDER BY created_at DESC')
     .bind(engineerProfileId)
+    .all()
+  return (results as unknown as PackagePurchase[]) || []
+}
+
+// Active purchases made while signed in to this account, for this engineer. This (or the
+// purchase's private link) is what authorizes redemption — never the email address.
+export async function getActivePackagePurchasesForUser(
+  db: D1Database,
+  engineerProfileId: number,
+  userId: number
+): Promise<PackagePurchase[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM package_purchases
+       WHERE engineer_profile_id = ? AND customer_user_id = ? AND status = 'active' AND hours_remaining > 0
+       ORDER BY created_at ASC`
+    )
+    .bind(engineerProfileId, userId)
     .all()
   return (results as unknown as PackagePurchase[]) || []
 }
@@ -185,8 +204,8 @@ export async function attachPackageCheckoutSession(
 // Called by the Stripe webhook once checkout.session.completed fires for a package
 // purchase — mirrors markBookingPaid() in lib/db.ts. Idempotent: only flips
 // pending_payment -> active.
-export async function markPackagePurchasePaid(db: D1Database, purchaseId: number, paymentIntentId: string) {
-  await db
+export async function markPackagePurchasePaid(db: D1Database, purchaseId: number, paymentIntentId: string): Promise<boolean> {
+  const r = await db
     .prepare(
       `UPDATE package_purchases SET
         stripe_payment_intent_id = ?,
@@ -196,19 +215,47 @@ export async function markPackagePurchasePaid(db: D1Database, purchaseId: number
     )
     .bind(paymentIntentId, purchaseId)
     .run()
+  return (r.meta?.changes ?? 0) > 0
 }
 
 // Deducts hours from a purchase when a redeemed booking is marked completed (see
 // lib/booking-lifecycle.ts). Flips to 'depleted' once the balance hits zero (floating
 // point: treat <= 0.01 remaining as fully spent). Best-effort caller pattern — no-ops
 // safely if the purchase is missing.
+// Legacy path only: bookings created before migration 0040 deduct hours when they are
+// completed. New redemption bookings reserve hours atomically at creation
+// (createBooking in db.ts, package_hours_reserved = 1) and must not deduct again.
+// Single atomic UPDATE (no read-modify-write race).
 export async function deductPackageHours(db: D1Database, purchaseId: number, hours: number): Promise<void> {
-  const purchase = await getPackagePurchaseById(db, purchaseId)
-  if (!purchase) return
-  const remaining = Math.max(0, purchase.hours_remaining - hours)
-  const status = remaining <= 0.01 ? 'depleted' : purchase.status
   await db
-    .prepare('UPDATE package_purchases SET hours_remaining = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-    .bind(remaining, status, purchaseId)
+    .prepare(
+      `UPDATE package_purchases SET
+         hours_remaining = MAX(0, hours_remaining - ?),
+         status = CASE WHEN hours_remaining - ? <= 0.01 THEN 'depleted' ELSE status END,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    )
+    .bind(hours, hours, purchaseId)
     .run()
+}
+
+/** Abandoned/expired package checkout. Only ever touches an unpaid purchase. */
+export async function cancelPendingPackagePurchase(db: D1Database, purchaseId: number, reason: 'checkout_expired' | 'checkout_failed'): Promise<boolean> {
+  const r = await db
+    .prepare(`UPDATE package_purchases SET status = 'cancelled', cancel_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending_payment'`)
+    .bind(reason, purchaseId)
+    .run()
+  return (r.meta?.changes ?? 0) > 0
+}
+
+/** Late payment for a purchase we already expired: hours are not slot-bound, so just activate it. */
+export async function reinstateExpiredPackagePurchase(db: D1Database, purchaseId: number, paymentIntentId: string): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `UPDATE package_purchases SET status = 'active', cancel_reason = NULL, stripe_payment_intent_id = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'cancelled' AND cancel_reason = 'checkout_expired'`
+    )
+    .bind(paymentIntentId, purchaseId)
+    .run()
+  return (r.meta?.changes ?? 0) > 0
 }

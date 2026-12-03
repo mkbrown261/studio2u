@@ -28,48 +28,78 @@ function formatBytes(bytes: number): string {
 
 export function StatusPage({
   bookings,
-  email,
-  searched,
+  tokens,
+  mode,
+  notice,
+  emailEnabled,
   projectFilesByBooking,
   unreadMessageCounts
 }: {
   bookings: Booking[]
-  email?: string
-  searched?: boolean
+  tokens: Record<number, string>
+  mode: 'account' | 'single' | 'lookup'
+  notice?: string
+  emailEnabled?: boolean
   projectFilesByBooking?: Record<number, { projectName: string; files: ProjectFile[] }[]>
   unreadMessageCounts?: Record<number, number>
 }) {
+  const q = (id: number) => `t=${encodeURIComponent(tokens[id] || '')}`
+  const withT = (id: number, path: string) => `${path}?${q(id)}`
   return (
     <div class="max-w-3xl mx-auto px-5 py-16">
       <div class="text-center mb-10">
         <p class="text-gold text-xs font-semibold uppercase tracking-[0.2em] mb-3">My Bookings</p>
-        <h1 class="font-display text-3xl md:text-4xl font-bold">Check your session status</h1>
-        <p class="text-muted mt-3">Enter the email you used when booking.</p>
+        <h1 class="font-display text-3xl md:text-4xl font-bold">
+          {mode === 'single' ? 'Your booking' : 'Check your session status'}
+        </h1>
+        {mode === 'account' && <p class="text-muted mt-3">Bookings made while signed in to this account.</p>}
       </div>
 
-      <form method="GET" action="/status" class="flex flex-col sm:flex-row gap-3 mb-6">
-        <input
-          type="email"
-          name="email"
-          required
-          value={email || ''}
-          placeholder="you@example.com"
-          class="flex-1 min-w-0 w-full bg-surface border border-gold/20 rounded-full px-5 py-3 text-cream focus:outline-none focus:border-gold"
-        />
-        <button type="submit" class="bg-gold hover:bg-gold-light text-ink font-semibold px-6 py-3 rounded-full transition shrink-0 sm:w-auto w-full">
-          Search
-        </button>
-      </form>
+      {notice && (
+        <div class="bg-gold/10 border border-gold/30 rounded-xl px-4 py-3 mb-6 text-sm text-cream/90">
+          <i class="fa-solid fa-circle-info text-gold mr-2"></i>
+          {notice}
+        </div>
+      )}
+
+      {mode === 'lookup' && (
+        <div class="bg-surface border border-gold/10 rounded-2xl p-6 mb-6">
+          <p class="text-sm text-cream/90 mb-4">
+            For your privacy, a booking opens only from its <b>private link</b> (shown on your confirmation page after
+            checkout), or when you're <a href="/login" class="text-gold hover:underline">signed in</a> to the account you
+            booked with.
+          </p>
+          {emailEnabled ? (
+            <form method="POST" action="/status/send-links" class="flex flex-col sm:flex-row gap-3">
+              <input
+                type="email"
+                name="email"
+                required
+                placeholder="Email you booked with"
+                class="flex-1 min-w-0 w-full bg-ink border border-gold/20 rounded-full px-5 py-3 text-cream focus:outline-none focus:border-gold"
+              />
+              <button type="submit" class="bg-gold hover:bg-gold-light text-ink font-semibold px-6 py-3 rounded-full transition shrink-0">
+                Email me my links
+              </button>
+            </form>
+          ) : (
+            <p class="text-sm text-muted">
+              Lost your link? Email <span class="text-gold">booking@studio2u.com</span> from the address you booked with and
+              we'll resend it.
+            </p>
+          )}
+        </div>
+      )}
 
       <div class="flex items-start gap-3 text-xs text-muted bg-surface border border-gold/10 rounded-xl px-4 py-3 mb-10">
         <i class="fa-solid fa-shield-halved text-gold mt-0.5"></i>
         <span>Every session booked through Studio2U is covered by our <a href="/refund-policy" class="text-gold hover:underline">Refund &amp; Cancellation Policy</a> — payment is held securely and only released per that policy, whether or not anything goes as planned.</span>
       </div>
 
-      {searched && bookings.length === 0 && (
+      {mode === 'account' && bookings.length === 0 && (
         <div class="text-center py-16 text-muted bg-surface border border-gold/10 rounded-2xl">
-          <i class="fa-solid fa-magnifying-glass text-3xl mb-4"></i>
-          <p>No bookings found for that email.</p>
+          <i class="fa-solid fa-calendar text-3xl mb-4"></i>
+          <p>No bookings on this account yet. Bookings made as a guest open from their private link.</p>
         </div>
       )}
 
@@ -90,7 +120,7 @@ export function StatusPage({
               {b.status === 'pending_payment' && (
                 <div class="text-sm text-muted bg-ink/50 rounded-xl px-4 py-3 mt-3">
                   <i class="fa-solid fa-hourglass-half mr-2 text-gold"></i>
-                  Waiting on payment for this booking (${b.price_amount}). If you closed the Stripe checkout page before finishing, check your email for the payment link or contact us to resend it.
+                  Waiting on payment for this booking (${b.price_amount}). If you closed the Stripe checkout page before finishing, the time is released after about an hour. Just book again.
                 </div>
               )}
 
@@ -114,7 +144,7 @@ export function StatusPage({
                     <i class="fa-solid fa-microphone-lines text-gold mr-1"></i> How did your session go? Leave a review for your engineer.
                   </p>
                   <a
-                    href={`/review/${b.id}?email=${encodeURIComponent(b.customer_email)}`}
+                    href={withT(b.id, `/review/${b.id}`)}
                     class="inline-flex items-center gap-2 bg-gold hover:bg-gold-light text-ink font-semibold text-sm px-5 py-2.5 rounded-full transition"
                   >
                     Leave a Review <i class="fa-solid fa-arrow-right text-xs"></i>
@@ -145,7 +175,7 @@ export function StatusPage({
                         <div class="space-y-1.5">
                           {entry.files.map((f) => (
                             <a
-                              href={`/status/projects/${b.id}/files/${f.id}?email=${encodeURIComponent(b.customer_email)}`}
+                              href={withT(b.id, `/status/projects/${b.id}/files/${f.id}`)}
                               class="flex items-center justify-between gap-3 bg-surface hover:bg-surface/70 border border-gold/10 rounded-lg px-3 py-2.5 text-sm transition"
                             >
                               <span class="truncate text-cream">{f.relative_path || f.file_name}</span>
@@ -162,7 +192,7 @@ export function StatusPage({
               {(b.status === 'confirmed' || b.status === 'completed') && (
                 <div class="mt-3 flex items-center gap-4">
                   <a
-                    href={`/status/messages/${b.id}?email=${encodeURIComponent(b.customer_email)}`}
+                    href={withT(b.id, `/status/messages/${b.id}`)}
                     class="inline-flex items-center gap-1.5 text-xs text-gold hover:underline"
                   >
                     <i class="fa-solid fa-message text-[10px]"></i> Message Engineer
@@ -173,7 +203,7 @@ export function StatusPage({
                     )}
                   </a>
                   <a
-                    href={`/disputes/new/${b.id}?email=${encodeURIComponent(b.customer_email)}`}
+                    href={withT(b.id, `/disputes/new/${b.id}`)}
                     class="inline-flex items-center gap-1.5 text-xs text-muted hover:text-gold transition"
                   >
                     <i class="fa-solid fa-flag text-[10px]"></i> Report a Problem
@@ -181,7 +211,21 @@ export function StatusPage({
                 </div>
               )}
 
-              <div class="text-xs text-muted mt-3">Booking #{b.id} · ${b.price_amount} · {b.genre || 'No genre specified'}</div>
+              {b.status === 'cancelled' && (b.cancel_reason === 'checkout_expired' || b.cancel_reason === 'checkout_failed') && (
+                <div class="text-sm text-muted bg-ink/50 rounded-xl px-4 py-3 mt-3">
+                  Payment wasn't completed, so this time was released. Nothing was charged.
+                </div>
+              )}
+
+              <div class="text-xs text-muted mt-3">
+                Booking #{b.id} · ${b.price_amount} · {b.genre || 'No genre specified'}
+                {mode === 'account' && (
+                  <>
+                    {' · '}
+                    <a href={`/status/b/${b.id}?${q(b.id)}`} class="text-gold hover:underline">Private link</a>
+                  </>
+                )}
+              </div>
             </div>
           ))}
         </div>

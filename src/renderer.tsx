@@ -1,6 +1,15 @@
 import { jsxRenderer } from 'hono/jsx-renderer'
 import { getSessionUser } from './lib/session'
 
+export function escapeJsonForScript(json: string): string {
+  return json
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+}
+
 export const renderer = jsxRenderer(async ({ children, title, description, jsonLd }, c) => {
   const sessionUser = await getSessionUser(c.env.DB, c.req.raw)
   const pageTitle = title ? `${title} · Studio2U` : 'Studio2U — We Bring The Studio To You'
@@ -29,7 +38,10 @@ export const renderer = jsxRenderer(async ({ children, title, description, jsonL
         <meta name="twitter:description" content={pageDescription} />
         <meta name="twitter:image" content={`${new URL(c.req.url).origin}/static/brand/header-badge.png`} />
 
-        {jsonLd && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd }}></script>}
+        {/* Escape <, >, & and line separators so user-controlled strings inside the
+            JSON-LD (an engineer's display_name/bio) can never close the <script>
+            element and inject markup. JSON.parse still decodes these escapes. */}
+        {jsonLd && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: escapeJsonForScript(jsonLd) }}></script>}
 
         <link rel="icon" type="image/png" sizes="16x16" href="/static/brand/favicon-16.png" />
         <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/favicon-32.png" />

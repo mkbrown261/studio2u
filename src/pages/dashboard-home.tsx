@@ -22,11 +22,16 @@ export function DashboardHomePage({
           <p class="text-gold text-xs font-semibold uppercase tracking-[0.2em] mb-2">Dashboard</p>
           <h1 class="font-display text-3xl font-bold">Hey, {user.name.split(' ')[0]}</h1>
         </div>
-        <form method="POST" action="/logout">
-          <button type="submit" class="text-sm text-muted hover:text-gold transition flex items-center gap-2">
-            <i class="fa-solid fa-right-from-bracket"></i> Log out
-          </button>
-        </form>
+        <div class="flex items-center gap-5">
+          <a href="/account/security" class="text-sm text-muted hover:text-gold transition flex items-center gap-2">
+            <i class="fa-solid fa-shield-halved"></i> Password &amp; sessions
+          </a>
+          <form method="POST" action="/logout">
+            <button type="submit" class="text-sm text-muted hover:text-gold transition flex items-center gap-2">
+              <i class="fa-solid fa-right-from-bracket"></i> Log out
+            </button>
+          </form>
+        </div>
       </div>
 
       {user.is_engineer === 1 && engineerProfile && engineerProfile.stripe_charges_enabled !== 1 && (
@@ -96,7 +101,7 @@ export function DashboardHomePage({
             </div>
             <h2 class="font-display text-xl font-bold mb-2">Your Sessions</h2>
             <p class="text-muted text-sm mb-5">View your booking history, check statuses, and leave reviews for completed sessions.</p>
-            <a href={`/status?email=${encodeURIComponent(user.email)}`} class="inline-block text-sm font-semibold bg-gold hover:bg-gold-light text-ink px-5 py-2.5 rounded-full transition">View My Bookings</a>
+            <a href="/status" class="inline-block text-sm font-semibold bg-gold hover:bg-gold-light text-ink px-5 py-2.5 rounded-full transition">View My Bookings</a>
           </div>
         )}
       </div>

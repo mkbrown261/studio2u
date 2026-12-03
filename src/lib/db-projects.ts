@@ -151,3 +151,48 @@ export async function getTotalStorageBytesForEngineer(db: D1Database, engineerPr
     .first<{ total: number }>()
   return row?.total || 0
 }
+
+// ---------- Customer-facing lookups (launch hardening: no N+1, scoped to booking) ----------
+
+/** Files shared on these bookings, grouped by booking then project. One query. */
+export async function getSharedFilesForBookings(
+  db: D1Database,
+  bookingIds: number[]
+): Promise<Record<number, { projectName: string; files: ProjectFile[] }[]>> {
+  const ids = bookingIds.filter((n) => Number.isInteger(n)).slice(0, 200)
+  if (!ids.length) return {}
+  const { results } = await db
+    .prepare(
+      `SELECT p.booking_id AS booking_id, p.id AS project_id, p.name AS project_name, f.*
+       FROM projects p JOIN project_files f ON f.project_id = p.id
+       WHERE p.booking_id IN (SELECT value FROM json_each(?))
+       ORDER BY p.booking_id, p.updated_at DESC, f.relative_path ASC, f.file_name ASC`
+    )
+    .bind(JSON.stringify(ids))
+    .all()
+  const out: Record<number, { projectName: string; files: ProjectFile[] }[]> = {}
+  const byProject = new Map<number, { projectName: string; files: ProjectFile[] }>()
+  for (const row of (results as any[]) || []) {
+    let entry = byProject.get(row.project_id)
+    if (!entry) {
+      entry = { projectName: row.project_name, files: [] }
+      byProject.set(row.project_id, entry)
+      ;(out[row.booking_id] ||= []).push(entry)
+    }
+    const { booking_id: _b, project_name: _n, ...file } = row
+    entry.files.push(file as ProjectFile)
+  }
+  return out
+}
+
+/** A single file, only if it belongs to a project attached to this booking. */
+export async function getSharedFileForBooking(db: D1Database, bookingId: number, fileId: number): Promise<ProjectFile | null> {
+  const row = await db
+    .prepare(
+      `SELECT f.* FROM project_files f JOIN projects p ON p.id = f.project_id
+       WHERE f.id = ? AND p.booking_id = ?`
+    )
+    .bind(fileId, bookingId)
+    .first()
+  return (row as unknown as ProjectFile) || null
+}

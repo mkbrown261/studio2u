@@ -189,7 +189,9 @@ export async function debitAccountCreditForBooking(
   if (params.amountCents <= 0) return
   const amountDollars = Math.round(params.amountCents) / 100
   await db
-    .prepare(`INSERT INTO account_credits (user_id, amount, reason, related_booking_id) VALUES (?, ?, 'booking_redemption', ?)`)
+    // OR IGNORE + uq_account_credits_booking_redemption (migration 0040): at most one
+    // redemption debit per booking, however many times this runs.
+    .prepare(`INSERT OR IGNORE INTO account_credits (user_id, amount, reason, related_booking_id) VALUES (?, ?, 'booking_redemption', ?)`)
     .bind(params.userId, -amountDollars, params.bookingId)
     .run()
 }

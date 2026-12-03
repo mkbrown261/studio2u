@@ -18,8 +18,13 @@
     customerPhone: '',
     recordingConsentAccepted: false,
     applyCreditCents: 0,
-    usePackagePurchaseId: ''
+    usePackagePurchaseId: '',
+    // One key per booking attempt: a double click / retry replays the same booking.
+    idempotencyKey: (self.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9-]/g, ''),
+    // Private package link (from the package confirmation page) lets a guest redeem.
+    packageToken: new URLSearchParams(location.search).get('pt') || ''
   }
+  var packageParam = new URLSearchParams(location.search).get('package') || ''
 
   function el(html) {
     const div = document.createElement('div')
@@ -341,7 +346,7 @@
       }
     }
 
-    fetch(`/api/price-check?engineerId=${encodeURIComponent(state.engineerId)}&email=${encodeURIComponent(state.customerEmail)}&duration=${state.durationHours}`)
+    fetch(`/api/price-check?engineerId=${encodeURIComponent(state.engineerId)}&email=${encodeURIComponent(state.customerEmail)}&duration=${state.durationHours}&packageId=${encodeURIComponent(packageParam)}&pt=${encodeURIComponent(state.packageToken)}`)
       .then((r) => r.json())
       .then((data) => {
         document.getElementById('price-amount').textContent = `$${data.amount}`

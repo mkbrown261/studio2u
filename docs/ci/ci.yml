@@ -1,0 +1,28 @@
+# Move to .github/workflows/ci.yml to enable (the Genspark GitHub app lacks the workflows permission to push it there).
+name: CI
+on:
+  push:
+    branches: [main, genspark_ai_developer]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:launch
+      - run: npm run test:label-world
+      - run: npm run test:label-world:mcp
+      - run: node tests/label-world-worker-security.mjs
+      - name: Dependency audit (report only until item 13 is fixed)
+        run: npm audit --omit=dev --audit-level=critical
+        continue-on-error: true
