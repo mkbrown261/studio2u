@@ -12,12 +12,12 @@ for name in ['studio','lobby','conference','carla','eric','executive','ben']:
   for prim in mesh['primitives']:assert 'POSITION' in prim['attributes'] and 'NORMAL' in prim['attributes']
  if name in ['carla','eric','executive','ben']:
   assert len(doc.get('skins',[]))==1 and len(doc['skins'][0]['joints'])=={'executive':66,'ben':54}.get(name,89)
-  assert len(doc.get('animations',[]))==1
+  assert len(doc.get('animations',[]))=={'ben':2}.get(name,1)
   checked=0
-  for ch in doc['animations'][0]['channels']:
+  for anim_doc,ch in [(a,c) for a in doc['animations'] for c in a['channels']]:
    node=doc['nodes'][ch['target']['node']];n=node.get('name','').lower()
    if ch['target']['path']!='rotation' or not any(k in n for k in ['hand','wrist']):continue
-   sampler=doc['animations'][0]['samplers'][ch['sampler']];acc=doc['accessors'][sampler['output']];view=doc['bufferViews'][acc['bufferView']]
+   sampler=anim_doc['samplers'][ch['sampler']];acc=doc['accessors'][sampler['output']];view=doc['bufferViews'][acc['bufferView']]
    offset=binary_offset+view.get('byteOffset',0)+acc.get('byteOffset',0);stride=view.get('byteStride',16)
    qs=[struct.unpack_from('<ffff',data,offset+i*stride) for i in range(acc['count'])]
    for a,b in zip(qs,qs[1:]):
@@ -30,7 +30,7 @@ for name in ['studio','lobby','conference','carla','eric','executive','ben']:
    faces=sum(doc['accessors'][p['indices']]['count']//3 for m in doc['meshes'] for p in m['primitives'] if 'indices' in p);assert faces<40000,faces
   if name=='eric':assert any('tablet' in n.get('name','').lower() for n in doc['nodes'])
   if name=='ben':
-   assert doc['animations'][0]['name']=='Idle';assert len(data)<6*1024*1024,'ben too heavy for web'
+   assert [a['name'] for a in doc['animations']]==['Idle','Talking'];assert len(data)<6*1024*1024,'ben too heavy for web'
    assert not any(p.get('targets') for m in doc['meshes'] for p in m['primitives']),'unused blend shapes shipped'
  print('PASS',name,'embedded GLB',len(data),'bytes',len(doc.get('meshes',[])),'mesh groups',len(doc.get('animations',[])),'clips')
 print('PASS: exported rigs, embedded textures/normals, sampled wrist continuity and Pages asset limits. Visual animation quality remains a browser check.')
