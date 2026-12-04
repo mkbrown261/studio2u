@@ -1,4 +1,5 @@
-# Move to .github/workflows/ci.yml to enable (the Genspark GitHub app lacks the workflows permission to push it there).
+# To enable: on GitHub, Add file -> Create new file -> name it .github/workflows/ci.yml and paste everything below this line.
+# (The Genspark GitHub app lacks the 'workflows' permission, so it cannot push this path itself.)
 name: CI
 on:
   push:
@@ -23,6 +24,5 @@ jobs:
       - run: npm run test:label-world
       - run: npm run test:label-world:mcp
       - run: node tests/label-world-worker-security.mjs
-      - name: Dependency audit (report only until item 13 is fixed)
-        run: npm audit --omit=dev --audit-level=critical
-        continue-on-error: true
+      - name: Dependency audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=moderate
