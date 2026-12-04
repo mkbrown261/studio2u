@@ -35,13 +35,23 @@ export function installAutonomyRoutes(app: any) {
   const L = (c: any) => c.req.param('labelId'), U = (c: any) => c.get('lwUser').id
   app.get(base + '/artist-profile', wrap(async c => c.json({ profile: await cases.getProfile(c.env.DB, L(c)), catalog: await cases.catalogSummary(c.env.DB, L(c)) })))
   app.post(base + '/artist-profile', wrap(async c => {
-    const profile = await cases.saveProfile(c.env.DB, L(c), U(c), await body(c))
+    const b = await body(c)
+    const profile = await cases.saveProfile(c.env.DB, L(c), U(c), b)
+    // Pasted your Apple Music artist link and the catalog is empty: pull your songs in now (free, no AI).
+    let catalog: any = null
+    if (b?.appleArtistUrl && profile?.appleArtistId && !(await cases.catalogSummary(c.env.DB, L(c))).songs) {
+      const { fillFromLink } = await import('./quickfill')
+      catalog = await fillFromLink(c.env.DB, L(c), U(c), { platform: 'apple_music', url: `https://music.apple.com/us/artist/x/${profile.appleArtistId}` }).catch(() => null)
+    }
     // Get to know them right away (free public lookups, no AI tokens), not on the next engine pass.
     const job = know.discoverPublic(c.env.DB, L(c), U(c)).then(() => creative.brandKickoff(c.env.DB, L(c), U(c), (t: any) => enqueue(c.env.DB, t))).catch(() => null)
     try { c.executionCtx.waitUntil(job) } catch { await job }
-    return c.json({ profile, discovering: true })
+    return c.json({ profile, discovering: true, catalog })
   }))
-  app.get(base + '/catalog/search', wrap(async c => c.json(await cases.searchCatalog(c.req.query('name') ?? ''))))
+  app.get(base + '/catalog/search', wrap(async c => {
+    const idn: any = await c.env.DB.prepare('SELECT apple_artist_id FROM lw_label_identity WHERE label_id=?').bind(L(c)).first()
+    return c.json(await cases.searchCatalog(c.req.query('name') ?? '', undefined, { appleId: idn?.apple_artist_id ?? null }))
+  }))
   app.post(base + '/catalog/import', wrap(async c => {
     const b = await body(c), profiles = Array.isArray(b.profiles) ? b.profiles.slice(0, 5) : []
     if (!profiles.length) throw new ServiceError('Choose at least one profile that is you')

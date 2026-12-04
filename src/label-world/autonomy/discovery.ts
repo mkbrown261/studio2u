@@ -187,26 +187,35 @@ export async function discoverPublic(db: any, label: string, actor: number, look
     if (exact.length) break
     await throttle()
   }
-  // Deezer: fans, top tracks, similar artists (only with a single exact match).
-  try {
-    const d = await lookup(`https://api.deezer.com/search/artist?q=${encodeURIComponent(names[0])}&limit=8`)
-    const exact = (d?.data ?? []).filter((a: any) => targets.has(tight(a.name)))
-    for (const a of exact.slice(0, 3)) add({ url: `https://www.deezer.com/artist/${a.id}`, platform: 'deezer', source: 'DEEZER', confidence: exact.length === 1 ? 'LIKELY' : 'POSSIBLE', evidence: `Deezer artist "${a.name}": ${a.nb_fan ?? 0} fans, ${a.nb_album ?? 0} releases`, metrics: { fans: a.nb_fan ?? null, releases: a.nb_album ?? null } })
-    if (exact.length === 1) {
-      const a = exact[0]; facts.publicFans = a.nb_fan ?? 0
-      const top = await lookup(`https://api.deezer.com/artist/${a.id}/top?limit=5`).catch(() => null)
-      const t = (top?.data ?? []).map((x: any) => x.title).filter(Boolean); if (t.length) facts.topTracks = t
-      const rel = await lookup(`https://api.deezer.com/artist/${a.id}/related?limit=6`).catch(() => null)
-      const r = (rel?.data ?? []).map((x: any) => x.name).filter(Boolean); if (r.length) facts.similarArtists = r
-    } else if (exact.length > 1) notes.push(`${exact.length} Deezer artists are named "${names[0]}".`)
-  } catch { notes.push('Deezer did not answer.') }
-  // Apple Music profile(s).
+  // Apple Music first: the distributor (UnitedMasters, DistroKid...) sends the same releases to Apple, Spotify,
+  // iTunes and the rest, and Apple's catalog is the complete one we can read for free.
+  let appleMatched = false
   try {
     const d = await lookup(`https://itunes.apple.com/search?term=${encodeURIComponent(names[0])}&entity=musicArtist&limit=6`)
     const exact = (d?.results ?? []).filter((a: any) => targets.has(tight(a.artistName ?? '')))
-    for (const a of exact.slice(0, 3)) if (a.artistLinkUrl) add({ url: String(a.artistLinkUrl).split('?')[0], platform: 'apple_music', source: 'ITUNES', confidence: id.apple_artist_id && String(a.artistId) === String(id.apple_artist_id) ? 'STRONG' : exact.length === 1 ? 'LIKELY' : 'POSSIBLE', evidence: `Apple Music artist "${a.artistName}"${a.primaryGenreName ? ` (${a.primaryGenreName})` : ''}` })
+    const mine = id.apple_artist_id ? exact.filter((a: any) => String(a.artistId) === String(id.apple_artist_id)) : []
+    // Saved Apple id: suggest only that profile. Otherwise up to 3 exact-name profiles for the owner to pick from.
+    for (const a of (mine.length ? mine : exact).slice(0, 3)) if (a.artistLinkUrl) add({ url: String(a.artistLinkUrl).split('?')[0], platform: 'apple_music', source: 'ITUNES', confidence: mine.length ? 'STRONG' : exact.length === 1 ? 'LIKELY' : 'POSSIBLE', evidence: `Apple Music artist "${a.artistName}"${a.primaryGenreName ? ` (${a.primaryGenreName})` : ''}${mine.length ? ' - matches the Apple Music artist id you saved' : ''}` })
+    appleMatched = exact.length > 0 || !!id.apple_artist_id
     if (!facts.genres && exact.length === 1 && exact[0].primaryGenreName) facts.genres = [exact[0].primaryGenreName]
   } catch { notes.push('Apple Music did not answer.') }
+  // Deezer: only for "fans also like" (Carla's watchlist). Its catalog is partial for most independent artists,
+  // so its profile is suggested (and its fan count used) only when Apple Music has no match.
+  try {
+    const d = await lookup(`https://api.deezer.com/search/artist?q=${encodeURIComponent(names[0])}&limit=8`)
+    const exact = (d?.data ?? []).filter((a: any) => targets.has(tight(a.name)))
+    if (!appleMatched) for (const a of exact.slice(0, 3)) add({ url: `https://www.deezer.com/artist/${a.id}`, platform: 'deezer', source: 'DEEZER', confidence: exact.length === 1 ? 'LIKELY' : 'POSSIBLE', evidence: `Deezer artist "${a.name}": ${a.nb_fan ?? 0} fans, ${a.nb_album ?? 0} releases`, metrics: { fans: a.nb_fan ?? null, releases: a.nb_album ?? null } })
+    if (exact.length === 1) {
+      const a = exact[0]
+      if (!appleMatched) {
+        facts.publicFans = a.nb_fan ?? 0
+        const top = await lookup(`https://api.deezer.com/artist/${a.id}/top?limit=5`).catch(() => null)
+        const t = (top?.data ?? []).map((x: any) => x.title).filter(Boolean); if (t.length) facts.topTracks = t
+      }
+      const rel = await lookup(`https://api.deezer.com/artist/${a.id}/related?limit=6`).catch(() => null)
+      const r = (rel?.data ?? []).map((x: any) => x.name).filter(Boolean); if (r.length) facts.similarArtists = r
+    } else if (exact.length > 1 && !appleMatched) notes.push(`${exact.length} Deezer artists are named "${names[0]}".`)
+  } catch { /* optional */ }
 
   // Spotify public page: monthly listeners (only the number Spotify shows to everyone).
   const spId = id.spotify_artist_id ?? found.map(f => /open\.spotify\.com\/artist\/([A-Za-z0-9]{22})/.exec(f.url)?.[1]).find(Boolean) ?? null
@@ -225,7 +234,7 @@ export async function discoverPublic(db: any, label: string, actor: number, look
     if (await db.prepare("SELECT 1 FROM lw_research_records WHERE label_id=? AND kind='watchlist' AND lower(title)=lower(?)").bind(label, name).first()) continue
     await db.prepare("INSERT INTO lw_research_records(id,label_id,kind,title,content,source_url,created_by) VALUES (?,?,'watchlist',?,?,?,?)").bind(crypto.randomUUID(), label, name, `Similar to ${names[0]} (Deezer related artists, read ${new Date().toISOString().slice(0, 10)}). Added by Carla.`, `https://www.deezer.com/search/${encodeURIComponent(name)}`, actor).run(); watch++
   }
-  const saved = Object.keys(facts).length ? await saveFacts(db, label, actor, facts, 'PUBLIC', 'public-lookup', 'MusicBrainz / Deezer / Apple Music public data') : { saved: [], keptOwnerAnswers: [] }
+  const saved = Object.keys(facts).length ? await saveFacts(db, label, actor, facts, 'PUBLIC', 'public-lookup', 'Apple Music / MusicBrainz public data') : { saved: [], keptOwnerAnswers: [] }
   await db.prepare('UPDATE lw_label_identity SET discovered_at=CURRENT_TIMESTAMP WHERE label_id=?').bind(label).run()
   return { searched: names, newLinks: links, watchlistAdded: watch, facts: saved.saved, notes, say: links ? `I found ${links} possible profile${links === 1 ? '' : 's'}. Tap "That's me" on the ones that are you.` : `I couldn't find "${names[0]}" in public music databases yet. Your agent will search the web and your socials next.` }
 }

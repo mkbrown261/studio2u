@@ -50,20 +50,40 @@ export type Fetcher = (url: string) => Promise<any>
 const defaultFetch: Fetcher = async url => { const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'Studio2U-LabelWorld/1.0' } }); if (!r.ok) throw new Error('lookup failed'); return r.json() }
 const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim()
 
-/** Public catalog lookup (Deezer + Apple iTunes Search; no keys). Returns artists grouped with sample tracks. */
-export async function searchCatalog(name: string, fetcher: Fetcher = defaultFetch) {
-  const q = clean(name, 'name', 120)!, target = norm(q)
+/** Public catalog lookup. Apple Music first: distributors (UnitedMasters, DistroKid, TuneCore...) deliver the
+ *  same releases to Apple, Spotify, iTunes and the rest, and Apple's catalog is the complete free one we can read
+ *  (Spotify's API needs a developer key since Feb 2026). Deezer is only a fallback when Apple has nothing.
+ *  `appleId` = the label's saved Apple Music artist id: that profile is listed first and marked as yours. */
+export async function searchCatalog(name: string, fetcher: Fetcher = defaultFetch, opts: { appleId?: string | null } = {}) {
+  const q = clean(name, 'name', 120)!, target = norm(q), tight = (x: string) => norm(x).replace(/ /g, '')
   const artists: any[] = []
-  try {
-    const d = await fetcher(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=6`)
-    for (const a of d?.data ?? []) artists.push({ source: 'deezer', artistId: String(a.id), name: a.name, picture: a.picture_medium, albums: a.nb_album, fans: a.nb_fan, link: a.link, exact: norm(a.name) === target })
-  } catch {}
+  const appleId = opts.appleId && /^\d{5,15}$/.test(String(opts.appleId)) ? String(opts.appleId) : null
   try {
     const d = await fetcher(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=musicArtist&limit=6`)
-    for (const a of d?.results ?? []) artists.push({ source: 'itunes', artistId: String(a.artistId), name: a.artistName, genre: a.primaryGenreName, link: a.artistLinkUrl, exact: norm(a.artistName) === target })
+    for (const a of d?.results ?? []) artists.push({ source: 'itunes', artistId: String(a.artistId), name: a.artistName, genre: a.primaryGenreName, link: a.artistLinkUrl ? String(a.artistLinkUrl).split('?')[0] : undefined, exact: tight(a.artistName ?? '') === tight(q) })
   } catch {}
-  artists.sort((a, b) => Number(b.exact) - Number(a.exact))
-  return { query: q, artists: artists.slice(0, 10), note: 'Similar names are common. Only import the artist profiles that are really you.' }
+  if (appleId && !artists.some(a => a.artistId === appleId)) {
+    try { const d = await fetcher(`https://itunes.apple.com/lookup?id=${appleId}`); const a = d?.results?.[0]; if (a?.artistId) artists.push({ source: 'itunes', artistId: String(a.artistId), name: a.artistName, genre: a.primaryGenreName, link: a.artistLinkUrl ? String(a.artistLinkUrl).split('?')[0] : undefined, exact: tight(a.artistName ?? '') === tight(q) }) } catch {}
+  }
+  // Release counts + latest release so you can tell your profile from a namesake at a glance.
+  await Promise.all(artists.slice(0, 6).map(async a => {
+    try {
+      const d = await fetcher(`https://itunes.apple.com/lookup?id=${a.artistId}&entity=album&limit=100`)
+      const al = (d?.results ?? []).filter((x: any) => x.wrapperType === 'collection')
+      a.albums = al.length
+      const last = al.filter((x: any) => x.releaseDate).sort((x: any, y: any) => String(y.releaseDate).localeCompare(String(x.releaseDate)))[0]
+      if (last) a.latest = `${String(last.collectionName).replace(/ - (Single|EP)$/, '')} (${String(last.releaseDate).slice(0, 4)})`
+    } catch {}
+    if (appleId && a.artistId === appleId) a.yours = true
+  }))
+  if (!artists.length) {
+    try {
+      const d = await fetcher(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=6`)
+      for (const a of d?.data ?? []) artists.push({ source: 'deezer', artistId: String(a.id), name: a.name, picture: a.picture_medium, albums: a.nb_album, fans: a.nb_fan, link: a.link, exact: norm(a.name) === target })
+    } catch {}
+  }
+  artists.sort((a, b) => Number(!!b.yours) - Number(!!a.yours) || Number(b.exact) - Number(a.exact) || (b.albums ?? 0) - (a.albums ?? 0))
+  return { query: q, artists: artists.slice(0, 10), note: 'We search Apple Music: your distributor sends the same releases to Spotify, iTunes and every other store. Similar names are common, so only import the profiles that are really you.' }
 }
 
 /** Tracks for one chosen artist profile. Includes songs where the artist is featured (iTunes). */

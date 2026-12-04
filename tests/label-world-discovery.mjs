@@ -60,7 +60,10 @@ assert.ok(!links.some(l => l.url.includes('/222') || l.url.includes('/98'))) // 
 assert.equal(links.find(l => l.platform === 'apple_music').url, 'https://music.apple.com/us/artist/aviator-keys/99')
 d = await know.getDossier(db, 'lab-a', 1)
 assert.deepEqual(d.facts.genres.value, ['hip hop', 'trap']); assert.equal(d.facts.genres.confirmed, false); assert.equal(d.facts.genres.source, 'PUBLIC')
-assert.equal(d.facts.hometown.value, 'Atlanta / United States'); assert.equal(d.facts.publicFans.value, 1520)
+assert.equal(d.facts.hometown.value, 'Atlanta / United States')
+// Apple Music matched, so Deezer's partial profile and fan count are NOT used (only its similar artists)
+assert.equal(d.facts.publicFans, undefined); assert.equal(d.facts.topTracks, undefined)
+assert.ok(!links.some(l => l.platform === 'deezer'), 'no Deezer profile suggested when Apple Music has the artist')
 assert.deepEqual(d.facts.similarArtists.value, ['Will2live', 'Future'])
 assert.ok(d.toConfirm.some(x => x.key === 'genres')); assert.ok(d.discoveredAt)
 // genres question shows the guess
@@ -91,9 +94,9 @@ assert.deepEqual(kept.keptOwnerAnswers, ['genres']); assert.deepEqual(kept.saved
 d = await know.getDossier(db, 'lab-a', 1)
 assert.deepEqual(d.facts.genres.value, ['hip hop', 'r&b']); assert.equal(d.facts.genres.confirmed, true)
 assert.equal(d.facts.budgetMonthly.value, 200); assert.equal(d.facts.audience.confirmed, false)
-await know.confirmFact(db, 'lab-a', 1, 'audience', true); await know.confirmFact(db, 'lab-a', 1, 'publicFans', false)
+await know.confirmFact(db, 'lab-a', 1, 'audience', true); await know.confirmFact(db, 'lab-a', 1, 'similarArtists', false)
 d = await know.getDossier(db, 'lab-a', 1)
-assert.equal(d.facts.audience.confirmed, true); assert.equal(d.facts.publicFans, undefined)
+assert.equal(d.facts.audience.confirmed, true); assert.equal(d.facts.similarArtists, undefined)
 assert.ok(!d.questions.some(q => ['goals', 'ownsMasters', 'genres', 'audience'].includes(q.key)))
 
 // ---------- SoundExchange reads "I own my masters" ----------

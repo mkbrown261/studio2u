@@ -45,6 +45,25 @@ assert.equal(found.artists[0].name, 'Aviator Keys'); assert.equal(found.artists[
 const tracks = [...await cases.artistTracks('deezer', '111', fake), ...await cases.artistTracks('itunes', '222', fake)]
 assert.equal(tracks.length, 3); assert.ok(tracks.some(t => t.title.includes('feat. Aviator Keys'))) // features included
 await assert.rejects(cases.artistTracks('deezer', '1;drop', fake), /artistId/)
+// Apple Music first: Deezer is not even asked when Apple has the artist; the saved Apple id is listed first.
+{
+  const asked = []
+  const apple = async url => { asked.push(url)
+    if (url.includes('itunes.apple.com/search')) return { results: [{ artistId: 1499309311, artistName: 'Aviator Keyz' }, { artistId: 953548295, artistName: 'Aviator Keyz', primaryGenreName: 'Hip-Hop/Rap', artistLinkUrl: 'https://music.apple.com/us/artist/aviator-keyz/953548295?uo=4' }] }
+    if (url.includes('lookup?id=953548295&entity=album')) return { results: [{ wrapperType: 'artist' }, { wrapperType: 'collection', collectionName: 'Hawaii - Single', releaseDate: '2024-03-04T08:00:00Z' }, { wrapperType: 'collection', collectionName: 'This Christmas - Single', releaseDate: '2025-12-12T08:00:00Z' }] }
+    if (url.includes('lookup?id=1499309311&entity=album')) return { results: [{ wrapperType: 'artist' }, { wrapperType: 'collection', collectionName: 'Make Love (feat. Aviator Keyz) - Single', releaseDate: '2020-02-15T08:00:00Z' }] }
+    throw new Error('unexpected ' + url) }
+  const r = await cases.searchCatalog('AVIATORKEYZ', apple, { appleId: '953548295' })
+  assert.equal(r.artists[0].artistId, '953548295'); assert.equal(r.artists[0].yours, true); assert.equal(r.artists[0].exact, true) // "AVIATORKEYZ" = "Aviator Keyz"
+  assert.equal(r.artists[0].albums, 2); assert.equal(r.artists[0].latest, 'This Christmas (2025)')
+  assert.equal(r.artists[0].link, 'https://music.apple.com/us/artist/aviator-keyz/953548295')
+  assert.ok(!asked.some(u => u.includes('deezer')), 'Deezer is not searched when Apple Music has the artist')
+  assert.ok(r.artists.every(a => a.source === 'itunes'))
+  // Deezer only as a last resort when Apple has nothing
+  const none = async url => url.includes('itunes.apple.com') ? { results: [] } : url.includes('deezer.com/search/artist') ? { data: [{ id: 7, name: 'Tiny Artist', nb_album: 1 }] } : (() => { throw new Error('unexpected ' + url) })()
+  const fb = await cases.searchCatalog('Tiny Artist', none)
+  assert.equal(fb.artists.length, 1); assert.equal(fb.artists[0].source, 'deezer')
+}
 await assert.rejects(cases.importTracks(db, 'lab-a', 3, tracks), /permission|Editing|viewer/i) // viewer cannot import
 const imp = await cases.importTracks(db, 'lab-a', 1, tracks)
 assert.equal(imp.added, 3); assert.equal(imp.songs, 3)
