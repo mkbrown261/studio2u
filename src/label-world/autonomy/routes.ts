@@ -48,6 +48,11 @@ export function installAutonomyRoutes(app: any) {
     try { c.executionCtx.waitUntil(job) } catch { await job }
     return c.json({ profile, discovering: true, catalog })
   }))
+  app.post(base + '/catalog/import-tracks', wrap(async c => {
+    const b = await body(c), tracks = Array.isArray(b.tracks) ? b.tracks : []
+    if (!tracks.length) throw new ServiceError('No songs to import')
+    return c.json(await cases.importTracks(c.env.DB, L(c), U(c), tracks.slice(0, 400).map((t: any) => ({ ...t, source: t?.source === 'deezer' ? 'deezer' : 'itunes' }))))
+  }))
   app.get(base + '/catalog/search', wrap(async c => {
     const idn: any = await c.env.DB.prepare('SELECT apple_artist_id FROM lw_label_identity WHERE label_id=?').bind(L(c)).first()
     return c.json(await cases.searchCatalog(c.req.query('name') ?? '', undefined, { appleId: idn?.apple_artist_id ?? null }))
@@ -56,7 +61,8 @@ export function installAutonomyRoutes(app: any) {
     const b = await body(c), profiles = Array.isArray(b.profiles) ? b.profiles.slice(0, 5) : []
     if (!profiles.length) throw new ServiceError('Choose at least one profile that is you')
     const all: any[] = []
-    for (const p of profiles) all.push(...await cases.artistTracks(String(p.source), String(p.artistId)))
+    try { for (const p of profiles) all.push(...await cases.artistTracks(String(p.source), String(p.artistId))) }
+    catch (e) { if (e instanceof ServiceError) throw e; throw new ServiceError('Apple Music did not answer our server just now.', 503) }
     if (!all.length) throw new ServiceError('No songs found on those profiles')
     return c.json(await cases.importTracks(c.env.DB, L(c), U(c), all.slice(0, 400)))
   }))

@@ -158,6 +158,30 @@ assert.ok(after.playbook.standingRules.length)
 assert.equal((await (await req('/api/label-world/labels/lab-a/artist-profile')).json()).profile.legalName, 'Mason Brown')
 assert.equal((await (await req('/api/label-world/labels/lab-a/playbooks?match=soundexchange')).json()).suggested[0].id, 'soundexchange-money')
 assert.equal((await req('/api/label-world/labels/lab-a/catalog/search?name=')).status, 400)
+// Browser fallback: songs read from Apple in the owner's browser are saved server-side (validated, editors only)
+{
+  const tracks = [{ source: 'itunes', sourceId: '1733891577', title: 'Hawaii', artistCredit: 'Aviator Keyz', album: 'Hawaii - Single', releaseDate: '2024-03-04', durationSec: 171, explicit: true, link: 'https://music.apple.com/us/album/hawaii/1733891576?i=1733891577' }]
+  assert.equal((await req('/api/label-world/labels/lab-a/catalog/import-tracks', 'POST', { tracks }, 3)).status, 403) // viewer
+  assert.equal((await req('/api/label-world/labels/lab-a/catalog/import-tracks', 'POST', { tracks: [] })).status, 400)
+  assert.equal((await req('/api/label-world/labels/lab-a/catalog/import-tracks', 'POST', { tracks: [{ ...tracks[0], title: '' }] })).status, 400)
+  const ok = await req('/api/label-world/labels/lab-a/catalog/import-tracks', 'POST', { tracks: [{ ...tracks[0], source: 'evil' }] })
+  assert.equal(ok.status, 200); const okj = await ok.json(); assert.equal(okj.added, 1)
+  assert.equal(sqlite.prepare("SELECT source FROM lw_catalog_tracks WHERE label_id='lab-a' AND source_id='1733891577'").get().source, 'itunes') // source coerced
+  assert.equal((await (await req('/api/label-world/labels/lab-a/catalog/import-tracks', 'POST', { tracks })).json()).added, 0) // idempotent
+  sqlite.exec("DELETE FROM lw_catalog_tracks WHERE label_id='lab-a' AND source_id='1733891577'")
+}
+// The scene page may read Apple's free catalog from the browser (and nothing else new)
+{
+  const { sceneContentSecurityPolicy } = await import('../src/label-world/scene-security.ts')
+  assert.match(sceneContentSecurityPolicy, /connect-src 'self' blob: https:\/\/itunes\.apple\.com;/)
+  assert.ok(!/connect-src[^;]*\*/.test(sceneContentSecurityPolicy))
+}
+// Money Found shows import results inside its own window, and pre-ticks your saved profile
+{
+  const mf = readFileSync('src/client/label-world/MoneyFound.tsx', 'utf8')
+  assert.ok(mf.includes('role="status"') && mf.includes('catalog/import-tracks') && mf.includes('a.yours'))
+  assert.match(readFileSync('public/label-world-ui.css', 'utf8'), /\.lw-toast\{z-index:130\}/) // notices are above open windows
+}
 assert.equal((await req('/api/label-world/labels/lab-a/catalog/import', 'POST', { profiles: [] })).status, 400)
 const web = await req('/api/label-world/labels/lab-a/cases', 'POST', { playbook: 'name-dispute', facts: { otherArtist: 'Aviator Keys (2nd)', firstUse: '2014' } })
 assert.equal(web.status, 201)

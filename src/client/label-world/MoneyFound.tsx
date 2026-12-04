@@ -172,17 +172,43 @@ function Catalog({labelId, editable, notify, profile, onChange, onAsk}: {labelId
   const [tracks, setTracks] = useState<any[]>([]), [reg, setReg] = useState<string | null>(null), [summary, setSummary] = useState<any>(null), [name, setName] = useState(profile?.artistName ?? ''), [found, setFound] = useState<any[]>([]), [picked, setPicked] = useState<Record<string, boolean>>({}), [busy, setBusy] = useState(false)
   const load = () => api(`/labels/${labelId}/catalog`).then(d => { setTracks(d.tracks); setSummary(d.summary) }).catch(e => notify(e.message))
   useEffect(() => { load() }, [labelId]); useEffect(() => { if (profile?.artistName && !name) setName(profile.artistName) }, [profile])
-  async function search() { setBusy(true); try { const d = await api(`/labels/${labelId}/catalog/search?name=${encodeURIComponent(name)}`); setFound(d.artists); setPicked({}) } catch (e) { notify((e as Error).message) } finally { setBusy(false) } }
+  // Messages show right here: the page-level notice sits behind this window and can't be seen.
+  const [status, setStatus] = useState<{text: string, bad?: boolean} | null>(null)
+  const say = (text: string, bad = false) => { setStatus({text, bad}); notify(text) }
+  async function search() { setBusy(true); setStatus(null); try { const d = await api(`/labels/${labelId}/catalog/search?name=${encodeURIComponent(name)}`); setFound(d.artists); const pre: Record<string, boolean> = {}; for (const a of d.artists) if (a.yours) pre[a.source + a.artistId] = true; setPicked(pre); if (!d.artists.length) say('No profiles found under that name. Try the exact name on your releases.', true) } catch (e) { say((e as Error).message, true) } finally { setBusy(false) } }
+  // Apple's free catalog, read from your own browser (Apple sometimes rate-limits our server's shared address).
+  async function appleTracks(artistId: string) {
+    const r = await fetch(`https://itunes.apple.com/lookup?id=${encodeURIComponent(artistId)}&entity=song&limit=200`)
+    if (!r.ok) throw new Error('Apple Music did not answer')
+    const d = await r.json()
+    return (d?.results ?? []).filter((x: any) => x.wrapperType === 'track').map((tr: any) => ({source: 'itunes', sourceId: String(tr.trackId), title: tr.trackName, artistCredit: tr.artistName, album: tr.collectionName, releaseDate: tr.releaseDate?.slice(0, 10), durationSec: tr.trackTimeMillis ? Math.round(tr.trackTimeMillis / 1000) : undefined, explicit: tr.trackExplicitness === 'explicit', link: tr.trackViewUrl}))
+  }
   async function importPicked() {
-    const profiles = found.filter(a => picked[a.source + a.artistId]).map(a => ({source: a.source, artistId: a.artistId}))
-    if (!profiles.length) { notify('Tick the profiles that are really you.'); return }
-    setBusy(true); try { const d = await api(`/labels/${labelId}/catalog/import`, {profiles}); notify(`Imported ${d.added} songs.`); setFound([]); load(); onChange() } catch (e) { notify((e as Error).message) } finally { setBusy(false) }
+    let chosen = found.filter(a => picked[a.source + a.artistId])
+    if (!chosen.length) chosen = found.filter(a => a.yours)
+    if (!chosen.length) { say('Tick the box next to each profile that is really you, then tap import.', true); return }
+    const profiles = chosen.map(a => ({source: a.source, artistId: a.artistId}))
+    setBusy(true); say('Importing your songs…')
+    try {
+      let d: any
+      try { d = await api(`/labels/${labelId}/catalog/import`, {profiles}) }
+      catch (first) {
+        const apple = profiles.filter(p => p.source === 'itunes')
+        if (!apple.length) throw first
+        const tracks: any[] = []; for (const p of apple) tracks.push(...await appleTracks(p.artistId))
+        if (!tracks.length) throw new Error('Apple Music has no songs on that profile.')
+        d = await api(`/labels/${labelId}/catalog/import-tracks`, {tracks})
+      }
+      say(d.added ? `Imported ${d.added} songs. Your catalog has ${d.songs} now.` : `Those songs were already in your catalog (${d.songs} total).`)
+      setFound([]); load(); onChange()
+    } catch (e) { say(`Import didn't finish: ${(e as Error).message} Tap import again.`, true) } finally { setBusy(false) }
   }
   async function mark(id: string, patch: any) { try { setSummary(await api(`/labels/${labelId}/catalog/${id}`, patch)); load(); onChange() } catch (e) { notify((e as Error).message) } }
   return <div className="lw-mf-catalog">
     {editable && <section className="lw-mf-find"><label><b>Find my music</b><span>We search Apple Music. Your distributor (UnitedMasters, DistroKid...) sends the same songs to Spotify, iTunes and every store, so this is your full catalog. Similar names are common: only pick the profiles that are really you.</span></label>
       <div className="lw-mf-row"><input value={name} onChange={e => setName(e.target.value)} placeholder="Your artist name" maxLength={120}/><Button gold disabled={busy || !name.trim()} onClick={search}>{busy ? 'Searching…' : 'Search'}</Button></div>
-      {found.length > 0 && <><h4>Is this you?</h4><div className="lw-mf-found">{found.map(a => <label key={a.source + a.artistId} className={picked[a.source + a.artistId] ? 'on' : ''}><input type="checkbox" checked={!!picked[a.source + a.artistId]} onChange={e => setPicked({...picked, [a.source + a.artistId]: e.target.checked})}/>{a.picture && !/artist\/\//.test(a.picture) && !/images\/artist\/\//.test(a.picture) ? <img src={a.picture} alt="" width={44} height={44} onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none' }}/> : <span className="lw-mf-avatar">{a.name[0]}</span>}<span><b>{a.name}</b><small>{a.yours ? 'Your saved profile · ' : ''}{a.source === 'itunes' ? 'Apple Music' : 'Deezer'}{a.genre ? ' · ' + a.genre : ''}{a.albums != null ? ` · ${a.albums} releases` : ''}{a.latest ? ` · latest: ${a.latest}` : ''}{a.exact ? ' · exact name' : ''}</small></span>{a.link && <a href={a.link} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}>View</a>}</label>)}</div><Button gold disabled={busy} onClick={importPicked}>Yes, import these songs</Button></>}
+      {found.length > 0 && <><h4>Is this you?</h4><div className="lw-mf-found">{found.map(a => <label key={a.source + a.artistId} className={picked[a.source + a.artistId] ? 'on' : ''}><input type="checkbox" checked={!!picked[a.source + a.artistId]} onChange={e => setPicked({...picked, [a.source + a.artistId]: e.target.checked})}/>{a.picture && !/artist\/\//.test(a.picture) && !/images\/artist\/\//.test(a.picture) ? <img src={a.picture} alt="" width={44} height={44} onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none' }}/> : <span className="lw-mf-avatar">{a.name[0]}</span>}<span><b>{a.name}</b><small>{a.yours ? 'Your saved profile · ' : ''}{a.source === 'itunes' ? 'Apple Music' : 'Deezer'}{a.genre ? ' · ' + a.genre : ''}{a.albums != null ? ` · ${a.albums} releases` : ''}{a.latest ? ` · latest: ${a.latest}` : ''}{a.exact ? ' · exact name' : ''}</small></span>{a.link && <a href={a.link} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}>View</a>}</label>)}</div><Button gold disabled={busy} onClick={importPicked}>{busy ? 'Importing…' : 'Yes, import these songs'}</Button></>}
+      {status && <p className={status.bad ? 'lw-error' : 'lw-mf-note'} role="status">{status.text}</p>}
     </section>}
     {summary && summary.songs > 0 && <div className="lw-mf-progress"><div><b>{summary.proRegistered} of {summary.songs}</b> registered with your PRO</div><div className="lw-mf-bar"><i style={{width: `${Math.round(100 * summary.proRegistered / Math.max(1, summary.songs))}%`}}/></div>{summary.songs - summary.proRegistered > 0 && <Button onClick={() => onAsk(`Open a "Register my songs" case and work through my ${summary.songs - summary.proRegistered} unregistered songs.`)}>Have Eric register the rest</Button>}</div>}
     {reg && <RegisterSong labelId={labelId} trackId={reg} editable={editable} notify={notify} onClose={() => { setReg(null); load(); onChange() }} onAsk={onAsk}/>}
