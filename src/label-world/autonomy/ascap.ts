@@ -22,6 +22,7 @@
 //  - samples need permission from the master owner and the sampled writers/publishers, with agreed splits
 import { ServiceError, memberRole, requireEditor } from './service'
 import { intakePatch, applyPatch, hms, type Intake, type Writer } from './intake'
+import { fetchJsonRetry } from './http'
 
 export const ASCAP_FORM_VERSION = '2026-10-28'
 export type Item = { section: string; label: string; value: string | null; action: 'FILL' | 'SKIP' | 'ASK' | 'STOP' | 'HUMAN'; note?: string; key?: string }
@@ -150,7 +151,7 @@ export function ascapForm(w: WorkInput) {
 
 // ---------------- public metadata check (free, no screen, no model) ----------------
 type Fetcher = (url: string) => Promise<any>
-const defaultFetch: Fetcher = async url => { const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'Studio2U-LabelWorld/1.0' } }); if (!r.ok) throw new Error('lookup failed'); return r.json() }
+const defaultFetch: Fetcher = url => fetchJsonRetry(url, { Accept: 'application/json', 'User-Agent': 'Studio2U-LabelWorld/1.0' }, { attempts: 3 })
 const norm = (s = '') => s.toLowerCase().normalize('NFKD').replace(/\(.*?\)|\[.*?\]|feat\..*$|ft\..*$/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
 /** Cross-check title, artist, ISRC, length and release date against Deezer + Apple. Conflicts are flagged, never auto-fixed. */
 export async function checkMetadata(t: { title: string; artistCredit?: string | null; isrc?: string | null; durationSec?: number | null; releaseDate?: string | null }, fetcher: Fetcher = defaultFetch) {

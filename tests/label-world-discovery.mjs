@@ -69,6 +69,27 @@ assert.ok(d.toConfirm.some(x => x.key === 'genres')); assert.ok(d.discoveredAt)
 // genres question shows the guess
 assert.ok(d.questions.every(q => q.key !== 'genres') || d.questions.find(q => q.key === 'genres').suggested)
 
+// ---------- Apple busy: no Deezer stand-in; your saved Apple profile is still offered ----------
+{
+  sqlite.exec(`INSERT INTO lw_labels(id,name) VALUES ('lab-busy','Busy')`)
+  sqlite.exec(`INSERT INTO lw_memberships(label_id,user_id,role) SELECT 'lab-busy',user_id,role FROM lw_memberships WHERE label_id='lab-a'`)
+  sqlite.exec(`INSERT INTO lw_label_identity(label_id,artist_name,aliases_json,socials_json,apple_artist_id) VALUES ('lab-busy','AVIATORKEYZ','[]','{}','953548295')`)
+  sqlite.exec(`INSERT INTO lw_artist_facts(label_id,key,value_json,source) VALUES ('lab-busy','publicFans','14','PUBLIC')`)
+  const busy = async url => {
+    if (url.includes('itunes.apple.com')) throw new Error('itunes.apple.com did not answer (429)')
+    if (url.includes('musicbrainz.org')) return { artists: [] }
+    if (url.includes('api.deezer.com/search/artist')) return { data: [{ id: 7257086, name: 'Aviator Keyz', nb_fan: 14, nb_album: 4 }] }
+    if (url.includes('api.deezer.com/artist/7257086/related')) return { data: [{ name: 'Sim One' }] }
+    throw new Error('unexpected ' + url)
+  }
+  const rb = await know.discoverPublic(db, 'lab-busy', 1, busy)
+  const lb = sqlite.prepare("SELECT platform,url,confidence FROM lw_artist_links WHERE label_id='lab-busy'").all()
+  assert.ok(!lb.some(l => l.platform === 'deezer'), 'Apple busy must not turn into a Deezer suggestion')
+  assert.deepEqual(lb.filter(l => l.platform === 'apple_music').map(l => [l.url, l.confidence]), [['https://music.apple.com/us/artist/953548295', 'STRONG']])
+  assert.ok(rb.notes.some(n => /Apple Music did not answer/.test(n)))
+  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM lw_artist_facts WHERE label_id='lab-busy' AND key='publicFans'").get().n, 0, 'stale Deezer fan count removed')
+}
+
 // ---------- "That's me" / "Not me" ----------
 const ig = links.find(l => l.platform === 'instagram'), yt = links.find(l => l.platform === 'youtube')
 await assert.rejects(know.decideLink(db, 'lab-a', 3, ig.id, 'CONFIRMED'), /permission/i)

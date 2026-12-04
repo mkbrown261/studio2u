@@ -4,6 +4,7 @@
 import { ServiceError, memberRole, requireEditor } from './service'
 import { PLAYBOOKS, STANDING_RULES, ascapClaimDeadline, playbookById, suggestPlaybooks } from './playbooks'
 import { PROS, normalizeIpi } from './intake'
+import { fetchJsonRetry } from './http'
 
 const day = 86400000
 const iso = (ms = 0) => new Date(Date.now() + ms).toISOString()
@@ -47,7 +48,7 @@ export async function saveProfile(db: any, label: string, actor: number, b: any)
 // ---------------- catalog ("Is this you?") ----------------
 type Candidate = { source: 'deezer' | 'itunes'; sourceId: string; title: string; artistCredit: string; album?: string; isrc?: string; releaseDate?: string; durationSec?: number; explicit?: boolean; link?: string; artwork?: string }
 export type Fetcher = (url: string) => Promise<any>
-const defaultFetch: Fetcher = async url => { const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'Studio2U-LabelWorld/1.0' } }); if (!r.ok) throw new Error('lookup failed'); return r.json() }
+const defaultFetch: Fetcher = url => fetchJsonRetry(url, { Accept: 'application/json', 'User-Agent': 'Studio2U-LabelWorld/1.0' })
 const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim()
 
 /** Public catalog lookup. Apple Music first: distributors (UnitedMasters, DistroKid, TuneCore...) deliver the
@@ -58,15 +59,20 @@ export async function searchCatalog(name: string, fetcher: Fetcher = defaultFetc
   const q = clean(name, 'name', 120)!, target = norm(q), tight = (x: string) => norm(x).replace(/ /g, '')
   const artists: any[] = []
   const appleId = opts.appleId && /^\d{5,15}$/.test(String(opts.appleId)) ? String(opts.appleId) : null
+  const fromApple = (a: any) => ({ source: 'itunes', artistId: String(a.artistId), name: a.artistName, genre: a.primaryGenreName, link: a.artistLinkUrl ? String(a.artistLinkUrl).split('?')[0] : undefined, exact: tight(a.artistName ?? '') === tight(q) })
+  // appleAnswered: Apple replied (even with zero results). Only then may Deezer stand in. If Apple was
+  // unreachable we say so instead of showing a partial Deezer profile as if it were the catalog.
+  let appleAnswered = false
   try {
     const d = await fetcher(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=musicArtist&limit=6`)
-    for (const a of d?.results ?? []) artists.push({ source: 'itunes', artistId: String(a.artistId), name: a.artistName, genre: a.primaryGenreName, link: a.artistLinkUrl ? String(a.artistLinkUrl).split('?')[0] : undefined, exact: tight(a.artistName ?? '') === tight(q) })
+    appleAnswered = true
+    for (const a of d?.results ?? []) artists.push(fromApple(a))
   } catch {}
   if (appleId && !artists.some(a => a.artistId === appleId)) {
-    try { const d = await fetcher(`https://itunes.apple.com/lookup?id=${appleId}`); const a = d?.results?.[0]; if (a?.artistId) artists.push({ source: 'itunes', artistId: String(a.artistId), name: a.artistName, genre: a.primaryGenreName, link: a.artistLinkUrl ? String(a.artistLinkUrl).split('?')[0] : undefined, exact: tight(a.artistName ?? '') === tight(q) }) } catch {}
+    try { const d = await fetcher(`https://itunes.apple.com/lookup?id=${appleId}`); appleAnswered = true; const a = d?.results?.[0]; if (a?.artistId) artists.push(fromApple(a)) } catch {}
   }
-  // Release counts + latest release so you can tell your profile from a namesake at a glance.
-  await Promise.all(artists.slice(0, 6).map(async a => {
+  // Release counts + latest release so you can tell your profile from a namesake at a glance (best effort).
+  await Promise.all(artists.slice(0, 4).map(async a => {
     try {
       const d = await fetcher(`https://itunes.apple.com/lookup?id=${a.artistId}&entity=album&limit=100`)
       const al = (d?.results ?? []).filter((x: any) => x.wrapperType === 'collection')
@@ -74,8 +80,11 @@ export async function searchCatalog(name: string, fetcher: Fetcher = defaultFetc
       const last = al.filter((x: any) => x.releaseDate).sort((x: any, y: any) => String(y.releaseDate).localeCompare(String(x.releaseDate)))[0]
       if (last) a.latest = `${String(last.collectionName).replace(/ - (Single|EP)$/, '')} (${String(last.releaseDate).slice(0, 4)})`
     } catch {}
-    if (appleId && a.artistId === appleId) a.yours = true
   }))
+  for (const a of artists) if (appleId && a.artistId === appleId) a.yours = true
+  // Apple busy but we know your profile: still offer it (the import retries Apple on its own).
+  if (!artists.length && !appleAnswered && appleId) artists.push({ source: 'itunes', artistId: appleId, name: q, link: `https://music.apple.com/us/artist/${appleId}`, exact: true, yours: true })
+  if (!artists.length && !appleAnswered) throw new ServiceError('Apple Music did not answer just now (it limits how often servers can search). Tap Search again in a few seconds.', 503)
   if (!artists.length) {
     try {
       const d = await fetcher(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=6`)

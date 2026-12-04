@@ -63,7 +63,23 @@ await assert.rejects(cases.artistTracks('deezer', '1;drop', fake), /artistId/)
   const none = async url => url.includes('itunes.apple.com') ? { results: [] } : url.includes('deezer.com/search/artist') ? { data: [{ id: 7, name: 'Tiny Artist', nb_album: 1 }] } : (() => { throw new Error('unexpected ' + url) })()
   const fb = await cases.searchCatalog('Tiny Artist', none)
   assert.equal(fb.artists.length, 1); assert.equal(fb.artists[0].source, 'deezer')
+  // Apple busy (Cloudflare's shared address hit Apple's rate limit): never fall back to Deezer as if it were the catalog
+  const busy = async url => { if (url.includes('itunes.apple.com')) throw new Error('itunes.apple.com did not answer (429)'); if (url.includes('deezer')) return { data: [{ id: 7257086, name: 'Aviator Keyz', nb_album: 4 }] }; throw new Error('unexpected ' + url) }
+  const kept = await cases.searchCatalog('AVIATORKEYZ', busy, { appleId: '953548295' })
+  assert.equal(kept.artists.length, 1); assert.equal(kept.artists[0].source, 'itunes'); assert.equal(kept.artists[0].artistId, '953548295'); assert.equal(kept.artists[0].yours, true)
+  await assert.rejects(cases.searchCatalog('AVIATORKEYZ', busy), /Apple Music did not answer/)
 }
+// Retry: Apple's 429 for the shared Cloudflare address is retried; a real 404 is not.
+{
+  const { fetchJsonRetry, LookupUnavailable } = await import('../src/label-world/autonomy/http.ts')
+  let n = 0; const flaky = async () => (++n < 3 ? new Response('Rate limit has been exceeded', { status: 429 }) : Response.json({ ok: 1 }))
+  assert.deepEqual(await fetchJsonRetry('https://itunes.apple.com/search?term=x', {}, { fetcher: flaky, wait: async () => {} }), { ok: 1 }); assert.equal(n, 3)
+  let m = 0; const gone = async () => { m++; return new Response('nope', { status: 404 }) }
+  await assert.rejects(fetchJsonRetry('https://itunes.apple.com/lookup?id=1', {}, { fetcher: gone, wait: async () => {} }), LookupUnavailable); assert.equal(m, 1)
+  let k = 0; const down = async () => { k++; return new Response('', { status: 429 }) }
+  await assert.rejects(fetchJsonRetry('https://itunes.apple.com/x', {}, { fetcher: down, wait: async () => {} }), /429/); assert.equal(k, 5)
+}
+{}
 await assert.rejects(cases.importTracks(db, 'lab-a', 3, tracks), /permission|Editing|viewer/i) // viewer cannot import
 const imp = await cases.importTracks(db, 'lab-a', 1, tracks)
 assert.equal(imp.added, 3); assert.equal(imp.songs, 3)
