@@ -80,17 +80,19 @@ export async function resolveDispute(
     refundAmount?: number | null
     stripeRefundId?: string | null
   }
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  // Only an open dispute can be resolved, so a double submit can't overwrite a decision.
+  const r = await db
     .prepare(
       `UPDATE disputes SET
         status = ?, admin_notes = COALESCE(?, admin_notes),
         refund_amount = ?, stripe_refund_id = ?,
         resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`
+       WHERE id = ? AND status IN ('open', 'processing')`
     )
     .bind(params.status, params.adminNotes ?? null, params.refundAmount ?? null, params.stripeRefundId ?? null, id)
     .run()
+  return (r.meta?.changes ?? 0) > 0
 }
 
 export async function countOpenDisputes(db: D1Database): Promise<number> {

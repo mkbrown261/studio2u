@@ -1,3 +1,4 @@
+import { liveBookingSql } from './db'
 // Studio2U Phase 3 M3: per-engineer availability data access.
 //
 // Two layers stack together to decide "is hour H open for engineer E on date D":
@@ -125,14 +126,15 @@ export async function deleteOverrideDate(db: D1Database, engineerProfileId: numb
     .run()
 }
 
-// Hours already occupied by a live booking (anything not cancelled/rejected) for
+// Hours already occupied by a live booking (not cancelled/rejected, and not an unpaid
+// checkout older than HOLD_MINUTES — see liveBookingSql in db.ts) for
 // this engineer on this date. A booking with duration_hours=2 starting at hour H
 // occupies hours [H, H+1] (rounded to whole hours for slot-blocking purposes).
 export async function getBookedHoursForDate(db: D1Database, engineerProfileId: number, date: string): Promise<number[]> {
   const { results } = await db
     .prepare(
-      `SELECT session_time, duration_hours FROM bookings
-       WHERE engineer_profile_id = ? AND session_date = ? AND status NOT IN ('cancelled', 'rejected')`
+      `SELECT b.session_time, b.duration_hours FROM bookings b
+       WHERE b.engineer_profile_id = ? AND b.session_date = ? AND ${liveBookingSql('b')}`
     )
     .bind(engineerProfileId, date)
     .all<{ session_time: string; duration_hours: number }>()

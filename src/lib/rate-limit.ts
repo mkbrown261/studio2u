@@ -9,7 +9,9 @@ const WINDOW_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_ATTEMPTS = 10
 
 export function getClientIp(request: Request): string {
-  return request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown'
+  // CF-Connecting-IP is set by Cloudflare's edge and cannot be spoofed by the client.
+  // X-Forwarded-For is only a local-dev fallback (first hop).
+  return request.headers.get('CF-Connecting-IP') || (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'unknown'
 }
 
 const WINDOW_MINUTES = WINDOW_MS / 60000
@@ -48,4 +50,47 @@ export async function recordAttempt(db: D1Database, key: string): Promise<void> 
 
 export function rateLimitKey(route: string, request: Request): string {
   return `${route}:${getClientIp(request)}`
+}
+
+// ---------- General request rate limiting (launch hardening, #8) ----------
+// Fixed-window counter in rate_limit_buckets (migration 0040): one atomic UPSERT per
+// check, so concurrent requests can never both slip under the limit. Fails OPEN on a
+// database error (logged) so a limiter hiccup can never take bookings offline; the
+// Cloudflare WAF rate-limiting rule (custom domain) is the network-level backstop.
+
+export interface RateLimitResult {
+  ok: boolean
+  count: number
+  limit: number
+  retryAfterSeconds: number
+}
+
+export async function rateLimit(db: D1Database, key: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const windowStart = nowSec - (nowSec % windowSeconds)
+  const retryAfterSeconds = windowStart + windowSeconds - nowSec
+  try {
+    const row = await db
+      .prepare(
+        `INSERT INTO rate_limit_buckets (key, window_start, count) VALUES (?, ?, 1)
+         ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
+         RETURNING count`
+      )
+      .bind(key.slice(0, 200), windowStart)
+      .first<{ count: number }>()
+    const count = row?.count ?? 1
+    // Cheap probabilistic cleanup; the cron maintenance pass also prunes.
+    if (Math.random() < 0.01) {
+      await db.prepare('DELETE FROM rate_limit_buckets WHERE window_start < ?').bind(nowSec - 86400).run()
+    }
+    return { ok: count <= limit, count, limit, retryAfterSeconds }
+  } catch (err) {
+    console.warn(JSON.stringify({ level: 'warn', event: 'rate_limit.unavailable', key: key.split(':')[0], error: String(err).slice(0, 200) }))
+    return { ok: true, count: 0, limit, retryAfterSeconds: 0 }
+  }
+}
+
+/** Per-IP limit for a named route. */
+export function limitByIp(db: D1Database, request: Request, name: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
+  return rateLimit(db, `${name}:${getClientIp(request)}`, limit, windowSeconds)
 }

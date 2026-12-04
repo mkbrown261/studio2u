@@ -86,3 +86,20 @@ export async function getUnreadCountsForCustomerEmail(db: D1Database, email: str
   }
   return out
 }
+
+/** Unread engineer->customer messages for these bookings (one query). */
+export async function getUnreadCountsForBookings(db: D1Database, bookingIds: number[]): Promise<Record<number, number>> {
+  const ids = bookingIds.filter((n) => Number.isInteger(n)).slice(0, 200)
+  if (!ids.length) return {}
+  const { results } = await db
+    .prepare(
+      `SELECT booking_id, COUNT(*) AS cnt FROM messages
+       WHERE booking_id IN (SELECT value FROM json_each(?)) AND read_by_customer = 0 AND sender_type = 'engineer'
+       GROUP BY booking_id`
+    )
+    .bind(JSON.stringify(ids))
+    .all()
+  const out: Record<number, number> = {}
+  for (const row of (results as unknown as { booking_id: number; cnt: number }[]) || []) out[row.booking_id] = row.cnt
+  return out
+}

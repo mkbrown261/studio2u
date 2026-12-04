@@ -27,7 +27,9 @@ export async function onBookingCompleted(db: D1Database, bookingId: number): Pro
     // at $0, so no Stripe charge happens here; we just deduct the hours it used now that
     // the engineer has confirmed the session actually happened.
     const booking = await getBookingById(db, bookingId)
-    if (booking?.package_purchase_id) {
+    // Hours for bookings created after migration 0040 were already reserved at booking
+    // time (package_hours_reserved = 1); only legacy redemption bookings deduct here.
+    if (booking?.package_purchase_id && !booking.package_hours_reserved) {
       await deductPackageHours(db, booking.package_purchase_id, booking.duration_hours)
     }
   } catch (err) {

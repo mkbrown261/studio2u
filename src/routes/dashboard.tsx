@@ -11,7 +11,7 @@ import {
   updateEngineerStripeStatus,
   addToEngineerStorageUsed
 } from '../lib/db-engineers'
-import { getBookingsByEngineerProfile, updateBookingStatus, getBookingById } from '../lib/db'
+import { getBookingsByEngineerProfile, transitionBookingStatus, getBookingById } from '../lib/db'
 import { onBookingCompleted } from '../lib/booking-lifecycle'
 import { ensureReferralCode, getReferralStatsForUser, getAccountCreditBalance } from '../lib/db-referrals'
 import { setUserRoles } from '../lib/db-users'
@@ -606,9 +606,9 @@ dashboardRoutes.post('/dashboard/bookings/:id/status', async (c) => {
 
   const body = await c.req.parseBody()
   const status = body['status'] as string
-  const validStatuses = ['confirmed', 'rejected', 'completed', 'cancelled']
-  if (validStatuses.includes(status)) {
-    await updateBookingStatus(c.env.DB, bookingId, status)
+  // Guarded transition (see BOOKING_TRANSITIONS in lib/db.ts): a stale form or double
+  // click can't complete twice or move a booking backwards.
+  if (await transitionBookingStatus(c.env.DB, bookingId, status)) {
     await logAuditEvent(c.env.DB, { actorType: 'user', actorId: user.id, action: 'booking.status_change', targetType: 'booking', targetId: bookingId, metadata: { status } })
     if (status === 'completed') {
       await onBookingCompleted(c.env.DB, bookingId)

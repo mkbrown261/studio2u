@@ -18,10 +18,19 @@ import Stripe from 'stripe'
 
 export function getStripeClient(secretKey: string): Stripe {
   // No explicit apiVersion override — uses the version pinned by the installed
-  // stripe-node SDK itself (see node_modules/stripe/.../apiVersion.js), which is
-  // the version this integration was written/tested against.
-  return new Stripe(secretKey)
+  // stripe-node SDK itself, which is the version this integration was tested against.
+  //
+  // Launch hardening (#6): bounded timeout + automatic retries. stripe-node retries
+  // only network errors / 409 / 429 / 5xx, with exponential backoff and jitter, and
+  // re-sends the SAME Idempotency-Key, so a retried create can never charge or refund
+  // twice. Every money-moving call below also passes an explicit idempotencyKey.
+  return new Stripe(secretKey, { maxNetworkRetries: 2, timeout: 20000 })
 }
+
+// Stripe requires Checkout expiry between 30 minutes and 24 hours. 31 minutes keeps an
+// unpaid booking's slot hold short (see HOLD_MINUTES in db.ts, which must stay larger).
+export const CHECKOUT_EXPIRY_SECONDS = 31 * 60
+const checkoutExpiresAt = () => Math.floor(Date.now() / 1000) + CHECKOUT_EXPIRY_SECONDS
 
 // ---------- Connect onboarding ----------
 
@@ -184,9 +193,10 @@ export async function createBookingCheckoutSession(
     metadata: {
       booking_id: String(params.bookingId)
     },
+    expires_at: checkoutExpiresAt(),
     success_url: params.successUrl,
     cancel_url: params.cancelUrl
-  })
+  }, { idempotencyKey: `checkout-booking-${params.bookingId}` })
 
   if (!session.url) {
     throw new Error('Stripe did not return a Checkout URL.')
@@ -241,9 +251,10 @@ export async function createPackageCheckoutSession(
     metadata: {
       package_purchase_id: String(params.packagePurchaseId)
     },
+    expires_at: checkoutExpiresAt(),
     success_url: params.successUrl,
     cancel_url: params.cancelUrl
-  })
+  }, { idempotencyKey: `checkout-package-${params.packagePurchaseId}` })
 
   if (!session.url) {
     throw new Error('Stripe did not return a Checkout URL.')
@@ -268,14 +279,16 @@ export async function createPackageCheckoutSession(
 // proportionally), so this same call handles full and partial refunds.
 export async function refundBookingPayment(
   stripe: Stripe,
-  params: { paymentIntentId: string; amountCents?: number }
+  // idempotencyKey: one key per business reason (e.g. `dispute-<id>`), so a retried
+  // or double-submitted refund returns the original refund instead of a second one.
+  params: { paymentIntentId: string; amountCents?: number; idempotencyKey: string }
 ): Promise<{ refundId: string; status: string | null }> {
   const refund = await stripe.refunds.create({
     payment_intent: params.paymentIntentId,
     amount: params.amountCents,
     reverse_transfer: true,
     refund_application_fee: true
-  })
+  }, { idempotencyKey: params.idempotencyKey })
   return { refundId: refund.id, status: refund.status ?? null }
 }
 

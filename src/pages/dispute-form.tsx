@@ -7,7 +7,7 @@ const REASON_OPTIONS: { value: string; label: string }[] = [
   { value: 'other', label: 'Something else' }
 ]
 
-export function DisputeFormPage({ booking, error }: { booking: Booking; error?: string }) {
+export function DisputeFormPage({ booking, token = '', error }: { booking: Booking; token?: string; error?: string }) {
   return (
     <div class="max-w-lg mx-auto px-5 py-16">
       <div class="text-center mb-8">
@@ -22,7 +22,7 @@ export function DisputeFormPage({ booking, error }: { booking: Booking; error?: 
       {error && <div class="bg-wine/20 border border-wine/40 text-wine-light text-sm rounded-lg px-4 py-3 mb-6">{error}</div>}
 
       <form method="POST" action={`/disputes/new/${booking.id}`} class="bg-surface border border-gold/10 rounded-2xl p-7 space-y-6">
-        <input type="hidden" name="email" value={booking.customer_email} />
+        <input type="hidden" name="t" value={token} />
 
         <div>
           <label class="block text-sm font-medium text-muted mb-2">What happened?</label>

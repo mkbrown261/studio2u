@@ -1,6 +1,6 @@
 import type { Booking } from '../types'
 
-export function ReviewFormPage({ booking, error }: { booking: Booking; error?: string }) {
+export function ReviewFormPage({ booking, token = '', error }: { booking: Booking; token?: string; error?: string }) {
   return (
     <div class="max-w-lg mx-auto px-5 py-16">
       <div class="text-center mb-8">
@@ -16,7 +16,7 @@ export function ReviewFormPage({ booking, error }: { booking: Booking; error?: s
         action={`/review/${booking.id}`}
         class="bg-surface border border-gold/10 rounded-2xl p-7 space-y-6"
       >
-        <input type="hidden" name="email" value={booking.customer_email} />
+        <input type="hidden" name="t" value={token} />
 
         <div class="text-center">
           <label class="block text-sm font-medium text-muted mb-4">Your Rating</label>

@@ -18,15 +18,26 @@
 
 import { Hono } from 'hono'
 import type { AppEnv } from '../types'
-import { getStripeClient } from '../lib/stripe'
-import { getBookingByCheckoutSessionId, markBookingPaid } from '../lib/db'
+import { getStripeClient, refundBookingPayment } from '../lib/stripe'
+import {
+  getBookingByCheckoutSessionId,
+  markBookingPaid,
+  reinstateExpiredBooking,
+  cancelPendingBooking
+} from '../lib/db'
 import {
   getEngineerByStripeSubscriptionId,
   setEngineerSubscription,
   scheduleSubscriptionDowngrade
 } from '../lib/db-engineers'
-import { debitAccountCreditForBooking } from '../lib/db-referrals'
-import { getPackagePurchaseByCheckoutSessionId, markPackagePurchasePaid } from '../lib/db-packages'
+import {
+  getPackagePurchaseByCheckoutSessionId,
+  markPackagePurchasePaid,
+  cancelPendingPackagePurchase,
+  reinstateExpiredPackagePurchase
+} from '../lib/db-packages'
+import { logAuditEvent } from '../lib/audit-log'
+import { logJson, errorFields, notifyOps } from '../lib/ops'
 
 export const stripeWebhookRoutes = new Hono<AppEnv>()
 
@@ -66,8 +77,35 @@ stripeWebhookRoutes.post('/api/stripe/webhook', async (c) => {
     return c.text('Invalid signature', 400)
   }
 
+  // Dedupe (#6): Stripe delivers at-least-once. Events we already finished are
+  // acknowledged without re-running. The row is written only AFTER the handler
+  // succeeds, so a failed attempt is retried by Stripe; every handler below is also
+  // idempotent on its own, so a concurrent duplicate is harmless.
+  const seen = await c.env.DB.prepare('SELECT id FROM stripe_events WHERE id = ?').bind(event.id).first().catch(() => null)
+  if (seen) return c.text('', 200)
+
   try {
     switch (event.type) {
+      case 'checkout.session.expired':
+      case 'checkout.session.async_payment_failed': {
+        // #4: abandoned checkout. Release the slot / purchase right away instead of
+        // holding it forever. Only ever touches rows that are still unpaid.
+        const session = event.data.object as { id: string; mode: string; metadata: Record<string, string> | null }
+        if (session.mode !== 'payment') break
+        const reason = event.type === 'checkout.session.expired' ? 'checkout_expired' : 'checkout_failed'
+        if (session.metadata?.package_purchase_id) {
+          const purchase = await getPackagePurchaseByCheckoutSessionId(c.env.DB, session.id)
+          if (purchase) await cancelPendingPackagePurchase(c.env.DB, purchase.id, reason)
+          break
+        }
+        const booking = await getBookingByCheckoutSessionId(c.env.DB, session.id)
+        if (booking && (await cancelPendingBooking(c.env.DB, booking.id, reason))) {
+          logJson('info', 'booking.checkout_released', { bookingId: booking.id, reason })
+        }
+        break
+      }
+
+      case 'checkout.session.async_payment_succeeded':
       case 'checkout.session.completed': {
         const session = event.data.object as {
           id: string
@@ -103,13 +141,14 @@ stripeWebhookRoutes.post('/api/stripe/webhook', async (c) => {
             console.error(`Stripe webhook: no package purchase found for checkout session ${session.id}`)
             break
           }
-          // Idempotent — mirrors markBookingPaid's pending_payment guard below.
+          const pi = typeof session.payment_intent === 'string' ? session.payment_intent : ''
+          // Idempotent: only flips a still-unpaid purchase. A payment that lands after
+          // we expired the checkout reactivates it (package hours are not slot-bound).
           if (purchase.status === 'pending_payment') {
-            await markPackagePurchasePaid(
-              c.env.DB,
-              purchaseId,
-              typeof session.payment_intent === 'string' ? session.payment_intent : ''
-            )
+            await markPackagePurchasePaid(c.env.DB, purchaseId, pi)
+          } else if (purchase.status === 'cancelled' && purchase.cancel_reason === 'checkout_expired') {
+            await reinstateExpiredPackagePurchase(c.env.DB, purchaseId, pi)
+            logJson('warn', 'package.late_payment_reinstated', { purchaseId })
           }
           break
         }
@@ -119,24 +158,34 @@ stripeWebhookRoutes.post('/api/stripe/webhook', async (c) => {
           console.error(`Stripe webhook: no booking found for checkout session ${session.id}`)
           break
         }
-        // Idempotent — a Stripe webhook can legitimately be redelivered.
-        if (booking.status === 'pending_payment') {
-          await markBookingPaid(c.env.DB, booking.id, {
-            paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : ''
-          })
+        const paymentIntentId = typeof session.payment_intent === 'string' ? session.payment_intent : ''
 
-          // Debit the customer's account_credits ledger now that payment is confirmed —
-          // never at booking-creation time, so an abandoned/cancelled checkout never
-          // actually spends the credit (mirrors why markBookingPaid() itself only fires
-          // here). credit_applied_cents was locked onto the booking row at creation time
-          // (see /api/bookings in index.tsx) and customer_user_id must be present since
-          // guest checkout can't apply credit in the first place.
-          if (booking.credit_applied_cents > 0 && booking.customer_user_id) {
-            await debitAccountCreditForBooking(c.env.DB, {
-              userId: booking.customer_user_id,
-              bookingId: booking.id,
-              amountCents: booking.credit_applied_cents
+        // Idempotent + atomic: confirms only a still-unpaid booking and debits any
+        // applied credit in the same D1 batch (at most one debit per booking).
+        if (booking.status === 'pending_payment') {
+          await markBookingPaid(c.env.DB, booking, { paymentIntentId })
+        } else if (booking.status === 'cancelled' && booking.cancel_reason === 'checkout_expired') {
+          // Payment arrived after we released the slot (delayed delivery / race with
+          // the expiry sweep). Reinstate only if nobody took the slot meanwhile;
+          // otherwise refund automatically so the customer is never charged for a
+          // session they cannot have.
+          if (await reinstateExpiredBooking(c.env.DB, booking, paymentIntentId)) {
+            logJson('warn', 'booking.late_payment_reinstated', { bookingId: booking.id })
+          } else if (paymentIntentId) {
+            const refund = await refundBookingPayment(getStripeClient(secretKey), {
+              paymentIntentId,
+              idempotencyKey: `late-payment-refund-${booking.id}`
             })
+            await logAuditEvent(c.env.DB, {
+              actorType: 'admin',
+              actorId: 'system',
+              action: 'booking.late_payment_refunded',
+              targetType: 'booking',
+              targetId: booking.id,
+              metadata: { refundId: refund.refundId, paymentIntentId }
+            })
+            logJson('warn', 'booking.late_payment_refunded', { bookingId: booking.id, refundId: refund.refundId })
+            await notifyOps(c.env, 'Studio2U: late payment refunded', `Booking #${booking.id} was paid after its slot was released and rebooked. Refund ${refund.refundId} issued automatically.`)
           }
         }
         break
@@ -242,11 +291,15 @@ stripeWebhookRoutes.post('/api/stripe/webhook', async (c) => {
       default:
         break
     }
+    await c.env.DB.prepare('INSERT OR IGNORE INTO stripe_events (id, type) VALUES (?, ?)').bind(event.id, event.type).run().catch(() => {})
     return c.text('', 200)
   } catch (err) {
-    console.error('Stripe webhook handler error', err)
-    // Return 200 anyway once signature is verified — a handler bug shouldn't make
-    // Stripe retry forever; we log it above for investigation instead.
-    return c.text('', 200)
+    // Return 500 so Stripe retries with its own exponential backoff (for up to ~3
+    // days). Safe now that every handler above is idempotent. Previously this
+    // returned 200, which silently dropped the event: a paid booking could stay
+    // unconfirmed forever after a transient D1 error.
+    logJson('error', 'stripe.webhook_failed', { eventId: event.id, type: event.type, ...errorFields(err) })
+    await notifyOps(c.env, 'Studio2U: Stripe webhook failed', `${event.type} ${event.id} failed and will be retried by Stripe. Check Workers logs for stripe.webhook_failed.`)
+    return c.text('Handler error', 500)
   }
 })

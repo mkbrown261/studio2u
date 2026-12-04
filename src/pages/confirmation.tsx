@@ -7,12 +7,17 @@ import type { Booking } from '../types'
 // webhook hasn't landed yet by the time the customer's browser redirects back.
 export function ConfirmationPage({
   booking,
-  engineerDisplay
+  engineerDisplay,
+  pollUrl,
+  privateUrl
 }: {
   booking: Booking
   engineerDisplay: { name: string; cashappHandle: string | null; photoUrl: string | null }
+  pollUrl: string
+  privateUrl: string
 }) {
   const paid = booking.status !== 'pending_payment'
+  const released = booking.status === 'cancelled' && (booking.cancel_reason === 'checkout_expired' || booking.cancel_reason === 'checkout_failed')
 
   return (
     <div class="max-w-xl mx-auto px-5 py-16">
@@ -20,12 +25,21 @@ export function ConfirmationPage({
         <div class="w-14 h-14 rounded-full bg-gold/15 flex items-center justify-center text-gold text-2xl mx-auto mb-4">
           <i class={`fa-solid ${paid ? 'fa-circle-check' : 'fa-spinner fa-spin'}`}></i>
         </div>
-        <h1 class="font-display text-3xl font-bold">{paid ? 'Booking Confirmed!' : 'Confirming Payment...'}</h1>
+        <h1 class="font-display text-3xl font-bold">{released ? 'Checkout not completed' : paid ? 'Booking Confirmed!' : 'Confirming Payment...'}</h1>
         <p class="text-muted mt-3">Booking #{booking.id} — {booking.session_date} @ {booking.session_time}</p>
         <p class="text-muted text-sm mt-1">with {engineerDisplay.name}</p>
       </div>
 
-      {paid ? (
+      {released ? (
+        <div class="bg-wine/10 border border-wine/30 rounded-2xl p-7 mb-8 text-center">
+          <p class="text-cream/80">Payment wasn't completed, so this time was released and nothing was charged.</p>
+          {booking.engineer_profile_id != null && (
+            <a href={`/book/${booking.engineer_profile_id}`} class="inline-block mt-4 text-sm font-semibold bg-gold hover:bg-gold-light text-ink px-5 py-2.5 rounded-full transition">
+              Book again
+            </a>
+          )}
+        </div>
+      ) : paid ? (
         <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-7 mb-8 text-center">
           <p class="text-emerald-400 font-semibold mb-2">
             <i class="fa-solid fa-check mr-2"></i>Payment received
@@ -40,7 +54,7 @@ export function ConfirmationPage({
         <div
           id="confirming-box"
           class="bg-gold/10 border border-gold/30 rounded-2xl p-7 mb-8 text-center"
-          data-booking-id={booking.id}
+          data-poll-url={pollUrl}
         >
           <p class="text-cream/80 mb-2">
             <i class="fa-solid fa-clock mr-2 text-gold"></i>
@@ -51,14 +65,17 @@ export function ConfirmationPage({
         </div>
       )}
 
-      <div class="text-center text-sm text-muted">
-        You can check your booking status anytime at{' '}
-        <a href="/status" class="text-gold hover:underline">
-          Studio2U → My Bookings
-        </a>
+      <div class="bg-surface border border-gold/20 rounded-2xl p-5 mb-6 text-sm">
+        <p class="text-cream font-semibold mb-1">
+          <i class="fa-solid fa-key text-gold mr-2"></i>Save your private booking link
+        </p>
+        <p class="text-muted mb-3">
+          This link opens your booking, files from your engineer, and messages. Bookmark it and don't share it.
+        </p>
+        <code class="block text-xs bg-ink border border-gold/20 rounded-lg px-3 py-2 text-gold break-all select-all">{privateUrl}</code>
       </div>
 
-      {!paid && (
+      {!paid && !released && (
         <script
           dangerouslySetInnerHTML={{
             __html: `
@@ -67,11 +84,11 @@ export function ConfirmationPage({
             (function () {
               var box = document.getElementById('confirming-box')
               if (!box) return
-              var bookingId = box.getAttribute('data-booking-id')
+              var pollUrl = box.getAttribute('data-poll-url')
               var attempts = 0
               var interval = setInterval(function () {
                 attempts++
-                fetch('/api/bookings/' + bookingId + '/status')
+                fetch(pollUrl, { credentials: 'same-origin' })
                   .then(function (r) { return r.json() })
                   .then(function (data) {
                     if (data.status && data.status !== 'pending_payment') {

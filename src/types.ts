@@ -1,9 +1,20 @@
 export type Bindings = {
   DB: D1Database
   R2: R2Bucket
+  YOUTUBE_DATA_API_KEY?: string
   ADMIN_PASSWORD?: string
   STRIPE_SECRET_KEY?: string
   STRIPE_WEBHOOK_SECRET?: string
+  // 32 random bytes, base64 encoded; set as a Cloudflare secret, never commit.
+  LLM_KEY_ENCRYPTION_SECRET?: string
+  // Signs private customer booking/package links (see lib/booking-access.ts).
+  // Optional: falls back to an existing secret with domain separation.
+  BOOKING_LINK_SECRET?: string
+  // Transactional email (password reset) via Resend. Both must be set to send.
+  RESEND_API_KEY?: string
+  ALERT_EMAIL_FROM?: string
+  // Operator alerts (cron failures, webhook failures) to a private ntfy.sh topic.
+  OPS_NTFY_TOPIC?: string
 }
 
 export type AppEnv = {
@@ -72,6 +83,9 @@ export interface Booking {
   engineer_payout_amount: number | null
   credit_applied_cents: number
   package_purchase_id: number | null
+  package_hours_reserved?: number
+  cancel_reason?: string | null
+  idempotency_key?: string | null
   status: BookingStatus
   admin_notes: string | null
   created_at: string

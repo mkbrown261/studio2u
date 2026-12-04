@@ -32,7 +32,9 @@ export function AdminDashboardPage({
   disputes = [],
   reviewRequestQueue = [],
   analyticsSummary,
-  searchWaitlist = []
+  searchWaitlist = [],
+  supportNotice,
+  supportLink
 }: {
   bookings: Booking[]
   statusFilter: string
@@ -43,6 +45,8 @@ export function AdminDashboardPage({
   reviewRequestQueue?: ReviewRequestQueueRow[]
   analyticsSummary?: AnalyticsSummary
   searchWaitlist?: WaitlistEntry[]
+  supportNotice?: string
+  supportLink?: string
 }) {
   const openDisputes = disputes.filter((d) => d.status === 'open')
   const resolvedDisputes = disputes.filter((d) => d.status !== 'open')
@@ -63,6 +67,37 @@ export function AdminDashboardPage({
           </button>
         </form>
       </div>
+
+      {/* ---------- Customer support tools (audited) ---------- */}
+      <section class="mb-14">
+        <h2 class="font-display text-xl font-bold mb-2">Customer Support</h2>
+        <p class="text-muted text-sm mb-5">
+          Bookings open only from their private link (or the account that booked). Re-issue a link, or a one-time password
+          reset link, for a customer whose identity you have verified. Every use is recorded in the audit log.
+        </p>
+        {supportNotice && (
+          <div class="bg-gold/10 border border-gold/30 rounded-xl px-4 py-3 mb-5 text-sm">
+            <p class="text-cream mb-2">{supportNotice}</p>
+            {supportLink && <code class="block text-xs bg-ink border border-gold/20 rounded-lg px-3 py-2 text-gold break-all select-all">{supportLink}</code>}
+          </div>
+        )}
+        <div class="grid md:grid-cols-2 gap-4">
+          <form method="POST" action="/admin/support/booking-link" class="bg-surface border border-gold/10 rounded-xl p-5 flex gap-3 items-end">
+            <label class="flex-1 text-sm text-muted">
+              Booking #
+              <input name="booking_id" inputmode="numeric" required class="mt-1 w-full bg-ink border border-gold/20 rounded-lg px-3 py-2 text-cream" />
+            </label>
+            <button class="text-sm font-semibold bg-gold hover:bg-gold-light text-ink px-4 py-2 rounded-full">Get private link</button>
+          </form>
+          <form method="POST" action="/admin/users/password-reset" class="bg-surface border border-gold/10 rounded-xl p-5 flex gap-3 items-end">
+            <label class="flex-1 text-sm text-muted">
+              Account email
+              <input name="email" type="email" required class="mt-1 w-full bg-ink border border-gold/20 rounded-lg px-3 py-2 text-cream" />
+            </label>
+            <button class="text-sm font-semibold bg-gold hover:bg-gold-light text-ink px-4 py-2 rounded-full">Reset link</button>
+          </form>
+        </div>
+      </section>
 
       {/* ---------- Platform commission setting ---------- */}
       <section class="mb-14">
