@@ -23,7 +23,7 @@ export const EMPLOYEES: Record<EmployeeId, { name: string; job: string }> = {
 }
 const KIND_EMPLOYEE: Record<string, EmployeeId> = {
   KNOW_ARTIST: 'researcher', SETUP_REACH: 'researcher',
-  REGISTER_WORK: 'reviewer', SX_RECORDING: 'reviewer', COLLECT_INTAKE: 'reviewer', PREPARE_SUBMISSION: 'reviewer', FILL_PROVIDER_FORM: 'reviewer', VERIFY_SUBMISSION: 'reviewer', REGISTRATION_FOLLOW_UP: 'reviewer',
+  REGISTER_WORK: 'reviewer', SX_RECORDING: 'reviewer', AUDIT_CATALOG: 'reviewer', COLLECT_INTAKE: 'reviewer', PREPARE_SUBMISSION: 'reviewer', FILL_PROVIDER_FORM: 'reviewer', VERIFY_SUBMISSION: 'reviewer', REGISTRATION_FOLLOW_UP: 'reviewer',
   MAKE_IMAGE: 'builder', CREATIVE_TOOL: 'builder',
   PARTNER_POST: 'partner', PARTNER_SETUP: 'partner', BRAND_KICKOFF: 'partner', SETUP_SHOP: 'partner'
 }
@@ -45,7 +45,7 @@ export function subjectOf(kind: string, input: any = {}, release?: string | null
     case 'COLLECT_INTAKE': return release ? `intake:${release}` : null
     case 'PARTNER_POST': return input.partnerPostId ? `post:${input.partnerPostId}` : null
     case 'ANSWER_INBOX': return input.employee ? `inbox:${input.employee}` : null
-    case 'KNOW_ARTIST': case 'SETUP_REACH': case 'BRAND_KICKOFF': case 'SETUP_SHOP': return kind
+    case 'KNOW_ARTIST': case 'SETUP_REACH': case 'BRAND_KICKOFF': case 'SETUP_SHOP': case 'AUDIT_CATALOG': return kind
     default: return null
   }
 }

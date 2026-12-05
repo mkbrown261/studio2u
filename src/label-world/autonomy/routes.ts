@@ -66,6 +66,11 @@ export function installAutonomyRoutes(app: any) {
     if (!all.length) throw new ServiceError('No songs found on those profiles')
     return c.json(await cases.importTracks(c.env.DB, L(c), U(c), all.slice(0, 400)))
   }))
+  app.post(base + '/catalog/check', wrap(async c => { const cc = await import('./catalog-check'); return c.json(await cc.requestCatalogCheck(c.env.DB, L(c), U(c), c.env)) }))
+  app.get(base + '/catalog/check', wrap(async c => { const cc = await import('./catalog-check'); return c.json(await cc.catalogCheckStatus(c.env.DB, L(c), U(c))) }))
+  app.post(base + '/catalog/bulk', wrap(async c => { const cc = await import('./catalog-check'); return c.json(await cc.bulkUpdateTracks(c.env.DB, L(c), U(c), await body(c))) }))
+  app.post(base + '/catalog/writers', wrap(async c => { const cc = await import('./catalog-check'); return c.json(await cc.saveWritersBulk(c.env.DB, L(c), U(c), await body(c))) }))
+  app.post(base + '/catalog/register-all', wrap(async c => { const cc = await import('./catalog-check'); return c.json(await cc.approveAllRegistrations(c.env.DB, L(c), U(c), c.env)) }))
   app.get(base + '/catalog', wrap(async c => c.json({ summary: await cases.catalogSummary(c.env.DB, L(c)), tracks: await cases.listCatalog(c.env.DB, L(c)) })))
   // ---- Know me ----
   app.get(base + '/know-me', wrap(async c => c.json(await know.getDossier(c.env.DB, L(c), U(c)))))

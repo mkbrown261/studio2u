@@ -14,10 +14,10 @@ import { buildPacket, derivedStatus, targets, type Target, type ReleaseRow, type
 import type { Intake } from './intake'
 import { decryptKey } from '../providers/vault'
 
-export const taskKinds = ['COLLECT_INTAKE', 'PREPARE_SUBMISSION', 'FILL_PROVIDER_FORM', 'VERIFY_SUBMISSION', 'REGISTRATION_FOLLOW_UP', 'CASE_STEP', 'REGISTER_WORK', 'SX_RECORDING', 'KNOW_ARTIST', 'PARTNER_POST', 'PARTNER_SETUP', 'CREATIVE_TOOL', 'BRAND_KICKOFF', 'SETUP_SHOP', 'MAKE_IMAGE', 'SETUP_REACH', 'ANSWER_INBOX'] as const
+export const taskKinds = ['COLLECT_INTAKE', 'PREPARE_SUBMISSION', 'FILL_PROVIDER_FORM', 'VERIFY_SUBMISSION', 'REGISTRATION_FOLLOW_UP', 'CASE_STEP', 'REGISTER_WORK', 'SX_RECORDING', 'KNOW_ARTIST', 'PARTNER_POST', 'PARTNER_SETUP', 'CREATIVE_TOOL', 'BRAND_KICKOFF', 'SETUP_SHOP', 'MAKE_IMAGE', 'SETUP_REACH', 'ANSWER_INBOX', 'AUDIT_CATALOG'] as const
 export type TaskKind = typeof taskKinds[number]
 /** Kinds that only ever need one open job per label. */
-export const SINGLE_OPEN: string[] = ['KNOW_ARTIST', 'BRAND_KICKOFF', 'SETUP_SHOP', 'SETUP_REACH']
+export const SINGLE_OPEN: string[] = ['KNOW_ARTIST', 'BRAND_KICKOFF', 'SETUP_SHOP', 'SETUP_REACH', 'AUDIT_CATALOG']
 /** Is there already an open job of this kind for the label? */
 export async function openTask(db: any, label: string, kind: string) { return Boolean(await db.prepare("SELECT 1 FROM lw_tasks WHERE label_id=? AND kind=? AND status IN ('QUEUED','RUNNING')").bind(label, kind).first()) }
 const LEASE_MINUTES = 15
@@ -157,7 +157,7 @@ export async function recoverLeases(db: any) {
 // then the owner's own work (registrations, filings, cases, posts, images), then research and
 // follow-ups, then one-time setup. Oldest first within each band.
 export const KIND_PRIORITY: Record<string, number> = {
-  ANSWER_INBOX: 1,
+  ANSWER_INBOX: 1, AUDIT_CATALOG: 1,
   COLLECT_INTAKE: 2, CASE_STEP: 2, REGISTER_WORK: 2, SX_RECORDING: 2, FILL_PROVIDER_FORM: 2, VERIFY_SUBMISSION: 2, PARTNER_POST: 2, MAKE_IMAGE: 2, CREATIVE_TOOL: 2,
   SETUP_REACH: 4, SETUP_SHOP: 4
 }
@@ -240,6 +240,12 @@ export async function runEngine(env: any, opts: { fetcher?: typeof fetch; maxRel
   // ASCAP: songs with complete writer info become "fill the form" screen tasks (owner presses Submit).
   const { queueRegistrations } = await import('./ascap')
   summary.registrations = await queueRegistrations(db, (t: any) => enqueue(db, t), opts.labelIds).catch(() => 0)
+  // Unchecked songs: one "check them all" job per month (the owner never picks dropdowns one by one).
+  summary.catalogChecks = 0
+  for (const l of ((await db.prepare(`SELECT i.label_id, i.pro, COUNT(t.id) n FROM lw_label_identity i JOIN lw_catalog_tracks t ON t.label_id=i.label_id AND t.confirmed=1 AND t.pro_status='UNKNOWN'
+      WHERE i.pro IN ('ASCAP','BMI') AND (? IS NULL OR i.label_id IN (SELECT value FROM json_each(?))) GROUP BY i.label_id HAVING n>0 LIMIT 50`).bind(opts.labelIds ? 1 : null, JSON.stringify(opts.labelIds ?? [])).all().catch(() => ({ results: [] }))).results as any[])) {
+    if (await enqueue(db, { label: l.label_id, kind: 'AUDIT_CATALOG', role: 'publishing_administrator', capability: 'SCREEN_CONTROL', title: `Check ${l.n} unchecked song${l.n === 1 ? '' : 's'} at ${l.pro} (you just log in)`, input: { pro: l.pro, songs: l.n, auto: true }, dedupe: `audit-auto:${new Date().toISOString().slice(0, 7)}` })) { summary.catalogChecks = Number(summary.catalogChecks) + 1; labelsWithWork.add(l.label_id) }
+  }
   // SoundExchange: only for labels whose owner can log in. Ready songs -> submit/claim screen tasks.
   const { queueSx } = await import('./soundexchange')
   summary.soundexchange = await queueSx(db, (t: any) => enqueue(db, t), opts.labelIds).catch(() => 0)

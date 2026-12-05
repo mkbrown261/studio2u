@@ -26,6 +26,12 @@ export async function ownerCommand(db: any, label: string, actor: number, text: 
     const p = await tryDo('performance', () => getTeamPerformance(db, label, actor))
     return { reply: p ? scorecardText(p) : say.join(' '), did }
   }
+  // "Check my songs on ASCAP / which songs are registered" -> one job for the whole catalog
+  if (/\b(check|see|find out|look up|audit|verify)\b[^.?!]{0,40}\b(songs?|catalog|records?|music|works?)\b[^.?!]{0,40}\b(ascap|bmi|registered|registration|soundexchange|pro)\b|\bwhich (of my )?songs (are|aren'?t|are not) registered\b/i.test(t)) {
+    const { requestCatalogCheck } = await import('./catalog-check')
+    const r = await tryDo('catalog-check', () => requestCatalogCheck(db, label, actor))
+    return { reply: r?.say ?? say.join(' '), did }
+  }
   // Merch store
   const merchy = /\b(sell|selling|merch|shop|store|shirts?|tees?|hoodies?)\b/i.test(t)
   if (FW.test(t) && (merchy || /\b(use|switch|go with|set up|setup|connect)\b/i.test(t))) {
